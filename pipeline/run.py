@@ -6,7 +6,13 @@ import yaml
 
 from pipeline.fetch_professors import fetch_professors
 from pipeline.fetch_reviews import fetch_reviews
-from pipeline.ingest import build_dataframe
+from pipeline.ingest import build_all
+from pipeline.normalize_courses import (
+    scrape_canonical_courses,
+    fetch_course_details,
+    build_index,
+    normalize_all_reviews,
+)
 
 _SETTINGS_PATH = pathlib.Path("settings.yaml")
 
@@ -47,21 +53,44 @@ def cmd_fetch():
     fetch_reviews(professors, RMP_URL, RMP_HEADERS, OUTPUT_DIR)
 
 
+def cmd_normalize():
+    reviews_path = OUTPUT_DIR / "reviews.json"
+    try:
+        reviews = json.loads(reviews_path.read_text())
+    except FileNotFoundError:
+        sys.exit(f"Error: {reviews_path} not found. Run 'fetch' first.")
+
+    details_path = OUTPUT_DIR / "courses.json"
+    if details_path.exists():
+        courses = sorted(json.loads(details_path.read_text()).keys())
+        print(f"Using cached course details ({len(courses)} courses)")
+    else:
+        courses, course_meta = scrape_canonical_courses(OUTPUT_DIR)
+        canonical_set = set(courses)
+        fetch_course_details(course_meta, canonical_set, OUTPUT_DIR)
+
+    index = build_index(courses)
+    normalize_all_reviews(reviews, index, ARTIFACTS_DIR)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="pipeline.run")
-    parser.add_argument("command", choices=["scrape", "fetch", "ingest", "all"])
+    parser.add_argument("command", choices=["scrape", "fetch", "normalize", "ingest", "all"])
     args = parser.parse_args()
 
     if args.command == "scrape":
         cmd_scrape()
     elif args.command == "fetch":
         cmd_fetch()
+    elif args.command == "normalize":
+        cmd_normalize()
     elif args.command == "ingest":
-        build_dataframe(OUTPUT_DIR, ARTIFACTS_DIR)
+        build_all(OUTPUT_DIR, ARTIFACTS_DIR)
     elif args.command == "all":
         cmd_scrape()
         cmd_fetch()
-        build_dataframe(OUTPUT_DIR, ARTIFACTS_DIR)
+        cmd_normalize()
+        build_all(OUTPUT_DIR, ARTIFACTS_DIR)
 
 
 if __name__ == "__main__":

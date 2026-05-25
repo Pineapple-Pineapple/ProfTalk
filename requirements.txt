@@ -12,3 +12,4 @@ pydantic
 pyyaml
 tqdm
 pandas
+beautifulsoup4
