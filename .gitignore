@@ -27,6 +27,10 @@ frontend/dist/
 frontend/.env
 frontend/.env.local
 
+# Backend
+data/**/*
+data/**/*
+
 # OS
 .DS_Store
 Thumbs.db

@@ -10,3 +10,5 @@ requests
 python-dotenv
 pydantic
 pyyaml
+tqdm
+pandas
