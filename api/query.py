@@ -48,14 +48,15 @@ Fields:
   - disambig: professor referred to by last name only with no first name given
   - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, other universities, etc.) — questions about McMaster course tools or systems (e.g. CalcCheck) are semantic, not off_topic
 - department: lowercase department name if clearly stated, else null
-- prof_last_name: last name if a specific professor is mentioned, else null
-- prof_first_name: first name if mentioned alongside last name, else null
+- prof_last_name: last name of a mentioned professor (only if it is clearly the last name), else null
+- prof_first_name: first name if a professor is referred to by first name only OR as part of a full name, else null
 - course_code: normalized course code if mentioned (e.g. "COMPSCI 2XC3"), else null
 - semantic_query: rephrase for embedding search, expand abbreviations
 - rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
 - rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
 
 Rules:
+- A professor referred to by first name only (e.g. "is Emil a bad prof?") → prof_first_name="Emil", prof_last_name=null
 - A specific professor name → always kind="semantic"
 - A specific course code with a quality/recommendation question → kind="semantic" with course_code set
 - "who teaches X?" → kind="lookup"
@@ -114,8 +115,16 @@ async def query(req: QueryRequest):
         matches = _professors[_professors["last_name"].str.lower() == last_name]
         if len(matches) == 1:
             return _handle_single_prof(req.query, intent, matches.iloc[0])
-        if len(matches) > 2:
+        if len(matches) > 1:
             return _disambig_response(last_name, matches)
+
+    first_name = (intent.get("prof_first_name") or "").strip().lower()
+    if first_name and not last_name:
+        first_matches = _professors[_professors["first_name"].str.lower() == first_name]
+        if len(first_matches) == 1:
+            return _handle_single_prof(req.query, intent, first_matches.iloc[0])
+        if len(first_matches) > 1:
+            return _disambig_response(first_name, first_matches)
 
     return _handle_semantic(req.query, intent)
 
