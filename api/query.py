@@ -252,14 +252,22 @@ def _handle_comparison(query: str, prof_a: pd.Series, prof_b: pd.Series) -> dict
 
 def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
-    docs = _db.similarity_search(
-        query, k=6,
+    all_docs = _db.similarity_search(
+        query, k=20,
         filter={"name": {"$eq": prof_name}},
     )
-    if not docs:
+    if not all_docs:
         return {"kind": "semantic", "answer": f"No review data found for {prof_name}.", "professors": []}
 
-    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    course_docs = sorted(
+        [d for d in all_docs if d.metadata.get("aspect") == "course"],
+        key=lambda d: d.metadata.get("num_ratings", 0),
+        reverse=True,
+    )[:4]
+    other_docs = _rerank(query, [d for d in all_docs if d.metadata.get("aspect") != "course"], 3)
+
+    docs = other_docs + course_docs
+    context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=1)}
 
