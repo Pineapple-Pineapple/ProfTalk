@@ -113,10 +113,6 @@ async def query(req: QueryRequest):
     return _handle_semantic(req.query, intent)
 
 
-_COURSE_ENTITIES = {
-    "calccheck": "COMPSCI 2LC3",
-}
-
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
         model="claude-haiku-4-5-20251001",
@@ -129,20 +125,9 @@ def _extract_intent(query: str) -> dict:
     if m:
         text = m.group(0)
     try:
-        intent = json.loads(text)
+        return json.loads(text)
     except Exception:
-        intent = {"kind": "semantic", "semantic_query": query}
-
-    # Known McMaster-specific course entities that Haiku may not recognise
-    query_lower = query.lower()
-    for entity, course_code in _COURSE_ENTITIES.items():
-        if entity in query_lower:
-            intent["kind"] = "semantic"
-            if not intent.get("course_code"):
-                intent["course_code"] = course_code
-            break
-
-    return intent
+        return {"kind": "semantic", "semantic_query": query}
 
 
 def _expand_partial_code(code: str) -> list[str]:
