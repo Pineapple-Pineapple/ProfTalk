@@ -1,5 +1,11 @@
+import pathlib
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+load_dotenv()
 
 from api.query import router
 
@@ -11,3 +17,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(router, prefix="/api")
+
+_dist = pathlib.Path("frontend/dist")
+if _dist.exists():
+    app.mount("/", StaticFiles(directory=str(_dist), html=True), name="static")
