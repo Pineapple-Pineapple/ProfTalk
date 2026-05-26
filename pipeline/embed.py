@@ -25,6 +25,16 @@ def _safe_int(val) -> int:
         return 0
 
 
+def _balanced_sample(df: pd.DataFrame, n: int, rating_col: str) -> pd.DataFrame:
+    df = df.dropna(subset=["comment", rating_col])
+    if len(df) <= n:
+        return df
+    half = n // 2
+    top = df.nlargest(half, rating_col)
+    bottom = df.nsmallest(n - half, rating_col)
+    return pd.concat([top, bottom]).drop_duplicates(subset=["comment"])
+
+
 def _format_reviews(df: pd.DataFrame) -> str:
     lines = []
     for _, r in df.iterrows():
@@ -57,15 +67,8 @@ def _build_professor_docs(
 
     tags = " · ".join(filter(None, prof_reviews["rating_tags"].dropna().unique()))
 
-    teaching = (prof_reviews
-        .dropna(subset=["comment"])
-        .sort_values("clarity_rating", ascending=False)
-        .head(20))
-
-    grading = (prof_reviews
-        .dropna(subset=["comment"])
-        .sort_values("helpfulness_rating", ascending=False)
-        .head(20))
+    teaching = _balanced_sample(prof_reviews, 20, "clarity_rating")
+    grading = _balanced_sample(prof_reviews, 20, "helpfulness_rating")
 
     return [
         Document(
@@ -111,13 +114,11 @@ def _build_prof_course_docs(
             )
 
         review_lines = []
-        for _, r in (group.dropna(subset=["comment"])
-                         .sort_values("helpfulness_rating", ascending=False)
-                         .head(15).iterrows()):
+        for _, r in _balanced_sample(group, 15, "helpfulness_rating").iterrows():
             grade = f" [grade: {r['grade']}]" if pd.notna(r.get("grade")) else ""
             review_lines.append(f'"{r["comment"]}"' + grade)
 
-        doc_id = f"rmp_{pid}_{course_code.replace(' ', '_')}"
+        doc_id = f"rmp_{pid}_{str(course_code).replace(' ', '_')}"
         docs.append(Document(
             page_content=(
                 f"Professor {name} teaching {course_code} — {dept}{course_info}\n\n"
@@ -148,13 +149,10 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
             continue
 
         c = courses.loc[course_code]
-        if not c.get("has_reviews"):
+        if not bool(c["has_reviews"]):
             continue
 
-        sample = (group.dropna(subset=["comment"])
-                       .sort_values("helpfulness_rating", ascending=False)
-                       .head(20))
-
+        sample = _balanced_sample(group, 20, "helpfulness_rating")
         review_lines = [f'"{r["comment"]}"' for _, r in sample.iterrows()]
 
         docs.append(Document(
@@ -171,7 +169,7 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
                 "units": _safe_float(c.get("units")),
                 "aspect": "course_info",
                 "source": "course_registry",
-                "doc_id": f"course_{course_code.replace(' ', '_')}",
+                "doc_id": f"course_{str(course_code).replace(' ', '_')}",
             },
         ))
 

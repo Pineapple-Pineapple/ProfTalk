@@ -48,6 +48,8 @@ Example: {"kind":"semantic","department":"computer science","prof_last_name":nul
 ANSWER_SYSTEM = """\
 You answer questions about McMaster University professors using student review data.
 Be direct and specific. Name professors. Keep answers under 180 words.
+The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
+Many RMP reviews are sarcastic; reconcile them with the actual score.
 Do not say "based on the data" or "according to reviews" — just answer."""
 
 
@@ -128,7 +130,7 @@ def _handle_semantic(query: str, intent: dict) -> dict:
         return {"kind": "error", "answer": "No results found for that question."}
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
-    answer = _synthesize(query, context)
+    answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
 
@@ -154,7 +156,7 @@ def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
-    answer = _synthesize(query, context)
+    answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
 
@@ -167,7 +169,7 @@ def _handle_lookup(query: str, course_code: str) -> dict:
         return {"kind": "lookup", "answer": f"No professors found for {course_code} in the database.", "professors": []}
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
-    answer = _synthesize(query, context)
+    answer = _synthesize(query, context, docs)
     return {"kind": "lookup", "answer": answer, "professors": _unique_profs(docs, limit=5)}
 
 
@@ -181,7 +183,7 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
         return {"kind": "semantic", "answer": f"No review data found for {prof_name}.", "professors": []}
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
-    answer = _synthesize(query, context)
+    answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=1)}
 
 
@@ -239,7 +241,37 @@ def _disambig_response(last_name: str, matches: pd.DataFrame) -> dict:
     }
 
 
-def _synthesize(query: str, context: str) -> str:
+def _rating_header(docs) -> str:
+    seen: set[str] = set()
+    lines = []
+    for doc in docs:
+        name = doc.metadata.get("name")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        parts = name.split(" ", 1)
+        if len(parts) < 2:
+            continue
+        row = _professors[(_professors["first_name"] == parts[0]) & (_professors["last_name"] == parts[1])]
+        if row.empty:
+            continue
+        r = row.iloc[0]
+        rating = r.get("rmp_avg_rating")
+        num = r.get("rmp_num_ratings")
+        diff = r.get("rmp_avg_difficulty")
+        again = r.get("rmp_pct_would_take_again")
+        if pd.isna(rating):
+            continue
+        again_str = f", {int(again)}% would take again" if pd.notna(again) and again >= 0 else ""
+        lines.append(f"{name}: {float(rating):.1f}/5.0 overall ({int(num)} ratings), difficulty {float(diff):.1f}/5.0{again_str}")
+    return "Objective RMP ratings:\n" + "\n".join(lines) if lines else ""
+
+
+def _synthesize(query: str, context: str, docs=None) -> str:
+    if docs:
+        header = _rating_header(docs)
+        if header:
+            context = header + "\n\n---\n\n" + context
     msg = _client.messages.create(
         model="claude-haiku-4-5-20251001",
         max_tokens=400,
