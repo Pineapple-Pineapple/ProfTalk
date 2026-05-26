@@ -9,6 +9,7 @@ embedding_model: sentence-transformers/all-mpnet-base-v2
 reranker_model: cross-encoder/ms-marco-MiniLM-L-6-v2
 
 ranking_min_reviews: 20
+min_level_reviews: 5
 min_course_reviews: 3
 recency_years: 3
 retrieval_k: 20

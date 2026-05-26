@@ -80,6 +80,9 @@ function AnswerBlock({ result }) {
             <div key={i} className="profItem">
               <span className="profItemName">{p.name}</span>
               <span className="profItemDept">{p.department}</span>
+              {p.rmp_num_ratings != null && (
+                <span className="profItemN">{p.rmp_num_ratings} reviews</span>
+              )}
               {p.rmp_rating != null && (
                 <span className="profItemRt">{Number(p.rmp_rating).toFixed(1)}★</span>
               )}

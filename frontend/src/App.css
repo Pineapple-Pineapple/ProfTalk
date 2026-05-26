@@ -274,7 +274,7 @@
 }
 .profItem {
   display: grid;
-  grid-template-columns: 1fr 1.4fr auto;
+  grid-template-columns: 1fr 1.4fr auto auto;
   gap: 14px;
   align-items: center;
   padding: 12px 14px;
@@ -284,6 +284,7 @@
 .profItem:last-child { border-bottom: 0; }
 .profItemName { font-weight: 600; color: var(--ink); }
 .profItemDept { color: var(--ink-3); }
+.profItemN { color: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .profItemRt { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .answerFoot {

@@ -20,6 +20,7 @@ VECTOR_DB_DIR = pathlib.Path(_settings["vector_db_dir"])
 INTENT_MODEL = _settings.get("intent_model", "claude-haiku-4-5-20251001")
 SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
 RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
+MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
 RETRIEVAL_K = int(_settings.get("retrieval_k", 20))
 RERANK_TOP_N = int(_settings.get("rerank_top_n", 5))
 
@@ -38,6 +39,14 @@ _prof_by_full_name: dict[str, pd.Series] = {
 _client = anthropic.Anthropic()
 _reranker = CrossEncoder(_settings.get("reranker_model", "cross-encoder/ms-marco-MiniLM-L-6-v2"))
 
+# prof_id -> {course_level -> review_count}, e.g. {"abc": {1: 12, 2: 5}}
+_reviews_df = pd.read_csv(ARTIFACTS_DIR / "reviews.csv")
+_reviews_df["_level"] = _reviews_df["course_code"].str.extract(r'\s(\d)', expand=False).astype(float)
+_prof_level_map: dict[str, dict[int, int]] = {}
+for _, _r in _reviews_df[_reviews_df["_level"].notna()].iterrows():
+    _prof_level_map.setdefault(str(_r["prof_id"]), {})[int(_r["_level"])] = \
+        _prof_level_map.get(str(_r["prof_id"]), {}).get(int(_r["_level"]), 0) + 1
+
 INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
 
@@ -55,6 +64,7 @@ Fields:
 - semantic_query: rephrase for embedding search, expand abbreviations
 - rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
 - rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
+- course_level: 1|2|3|4 if a specific year (e.g. "first year", "second year") is mentioned, else null
 
 Rules:
 - A professor referred to by first name only (e.g. "is Emil a bad prof?") → prof_first_name="Emil", prof_last_name=null
@@ -92,7 +102,7 @@ async def query(req: QueryRequest):
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
     if kind == "ranking" and not intent.get("course_code"):
-        return _handle_ranking(intent)
+        return _handle_ranking(req.query, intent)
 
     if kind == "lookup" and intent.get("course_code"):
         return _handle_lookup(req.query, intent["course_code"])
@@ -275,35 +285,41 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=1)}
 
 
-def _handle_ranking(intent: dict) -> dict:
+def _handle_ranking(query: str, intent: dict) -> dict:
     dept = (intent.get("department") or "").strip().lower()
     rank_by = intent.get("rank_by") or "rating"
     rank_direction = intent.get("rank_direction") or "top"
     ascending = rank_direction == "bottom"
+    course_level = intent.get("course_level")
 
     df = _professors.copy()
     if dept:
         df = df[df["department"].str.lower().str.contains(dept, na=False)]
-    if rank_by != "count":
-        df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
+
+    if course_level:
+        level = int(course_level)
+        df = df[df["prof_id"].apply(
+            lambda pid: _prof_level_map.get(str(pid), {}).get(level, 0) >= MIN_LEVEL_REVIEWS
+        )]
+    else:
+        if rank_by != "count":
+            df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
 
     scope = f" in {dept}" if dept else ""
+    level_scope = f" (year {course_level})" if course_level else ""
 
     if rank_by == "difficulty":
         diff_ascending = rank_direction != "bottom"
         df = df.sort_values("rmp_avg_difficulty", ascending=diff_ascending).head(5)
         label = "Easiest" if diff_ascending else "Hardest"
-        answer = f"{label} markers{scope} (by difficulty rating):"
+        header = f"{label} markers{scope}{level_scope}:"
     elif rank_by == "count":
         df = df.sort_values("rmp_num_ratings", ascending=ascending).head(5)
         label = "Most" if not ascending else "Fewest"
-        answer = f"{label} reviewed professors{scope}:"
+        header = f"{label} reviewed professors{scope}{level_scope}:"
     else:
         df = df.sort_values("rmp_avg_rating", ascending=ascending).head(5)
-        if ascending:
-            answer = f"Lowest-rated professors{scope} (with at least 20 reviews):"
-        else:
-            answer = f"Top-rated professors{scope} with at least 20 reviews:"
+        header = f"{'Lowest' if ascending else 'Top'}-rated professors{scope}{level_scope}:"
 
     profs = [
         {
@@ -314,6 +330,21 @@ def _handle_ranking(intent: dict) -> dict:
         }
         for _, r in df.iterrows()
     ]
+
+    docs = []
+    for _, prof_row in df.iterrows():
+        prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
+        d = _db.similarity_search(
+            query, k=2,
+            filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "teaching"}}]},
+        )
+        docs.extend(d)
+
+    if docs:
+        answer = _synthesize(query, "\n\n---\n\n".join(d.page_content for d in docs), docs)
+    else:
+        answer = header
+
     return {"kind": "ranking", "answer": answer, "professors": profs}
 
 
