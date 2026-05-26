@@ -8,9 +8,34 @@ synthesis_model: claude-haiku-4-5-20251001
 embedding_model: sentence-transformers/all-mpnet-base-v2
 reranker_model: cross-encoder/ms-marco-MiniLM-L-6-v2
 
-ranking_min_reviews: 20
-min_level_reviews: 5
-min_course_reviews: 3
-recency_years: 3
-retrieval_k: 20
-rerank_top_n: 5
+ranking_min_reviews: 15
+min_level_reviews: 3
+min_course_reviews: 2
+recency_years: 5
+
+retrieval_k: 30
+rerank_top_n: 8
+ranking_top_n: 8
+ranking_teaching_k: 3
+ranking_course_k: 6
+course_query_k: 5
+course_context_limit: 6
+max_expand_codes: 5
+lookup_k: 6
+
+disambig_max_options: 5
+
+intent_max_tokens: 200
+synthesis_max_tokens: 700
+synthesis_max_words: 280
+
+semantic_prof_limit: 5
+year_course_prof_limit: 8
+lookup_prof_limit: 8
+single_prof_limit: 1
+
+teaching_sample_n: 30
+grading_sample_n: 30
+prof_course_sample_n: 20
+course_info_sample_n: 30
+embed_batch_size: 500

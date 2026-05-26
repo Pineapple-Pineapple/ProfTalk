@@ -12,6 +12,11 @@ _settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
 EMBEDDING_MODEL: str = _settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2")
 MIN_COURSE_REVIEWS: int = int(_settings.get("min_course_reviews", 3))
 RECENCY_YEARS: int = int(_settings.get("recency_years", 3))
+TEACHING_SAMPLE_N: int = int(_settings.get("teaching_sample_n", 20))
+GRADING_SAMPLE_N: int = int(_settings.get("grading_sample_n", 20))
+PROF_COURSE_SAMPLE_N: int = int(_settings.get("prof_course_sample_n", 15))
+COURSE_INFO_SAMPLE_N: int = int(_settings.get("course_info_sample_n", 20))
+EMBED_BATCH_SIZE: int = int(_settings.get("embed_batch_size", 500))
 
 
 def _safe_float(val) -> float:
@@ -82,8 +87,8 @@ def _build_professor_docs(
 
     tags = " · ".join(filter(None, prof_reviews["rating_tags"].dropna().unique()))
 
-    teaching = _balanced_sample(prof_reviews, 20, "clarity_rating")
-    grading = _balanced_sample(prof_reviews, 20, "helpfulness_rating")
+    teaching = _balanced_sample(prof_reviews, TEACHING_SAMPLE_N, "clarity_rating")
+    grading = _balanced_sample(prof_reviews, GRADING_SAMPLE_N, "helpfulness_rating")
 
     return [
         Document(
@@ -128,7 +133,7 @@ def _build_prof_course_docs(
                 f"\nPrerequisites: {c.get('prerequisites') or 'None'}"
             )
 
-        reviews_text = _format_reviews(_balanced_sample(group, 15, "helpfulness_rating"))
+        reviews_text = _format_reviews(_balanced_sample(group, PROF_COURSE_SAMPLE_N, "helpfulness_rating"))
 
         doc_id = f"rmp_{pid}_{str(course_code).replace(' ', '_')}"
         docs.append(Document(
@@ -164,7 +169,7 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
         if not bool(c["has_reviews"]):
             continue
 
-        reviews_text = _format_reviews(_balanced_sample(group, 20, "helpfulness_rating"))
+        reviews_text = _format_reviews(_balanced_sample(group, COURSE_INFO_SAMPLE_N, "helpfulness_rating"))
 
         docs.append(Document(
             page_content=(
@@ -223,11 +228,10 @@ def build_vector_store(artifacts_dir: pathlib.Path, vector_db_dir: pathlib.Path)
         embedding_function=embeddings,
     )
 
-    batch_size = 500
     ids = [d.metadata["doc_id"] for d in all_docs]
-    for i in tqdm(range(0, len(all_docs), batch_size), desc="Embedding", unit="batch"):
-        batch_docs = all_docs[i:i + batch_size]
-        batch_ids = ids[i:i + batch_size]
+    for i in tqdm(range(0, len(all_docs), EMBED_BATCH_SIZE), desc="Embedding", unit="batch"):
+        batch_docs = all_docs[i:i + EMBED_BATCH_SIZE]
+        batch_ids = ids[i:i + EMBED_BATCH_SIZE]
         db.add_documents(documents=batch_docs, ids=batch_ids)
 
     print(f"Saved {len(all_docs)} embeddings -> {vector_db_dir}")

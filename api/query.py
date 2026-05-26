@@ -23,6 +23,21 @@ RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
 MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
 RETRIEVAL_K = int(_settings.get("retrieval_k", 20))
 RERANK_TOP_N = int(_settings.get("rerank_top_n", 5))
+RANKING_TOP_N = int(_settings.get("ranking_top_n", 5))
+RANKING_TEACHING_K = int(_settings.get("ranking_teaching_k", 2))
+RANKING_COURSE_K = int(_settings.get("ranking_course_k", 4))
+COURSE_QUERY_K = int(_settings.get("course_query_k", 3))
+COURSE_CONTEXT_LIMIT = int(_settings.get("course_context_limit", 4))
+MAX_EXPAND_CODES = int(_settings.get("max_expand_codes", 5))
+LOOKUP_K = int(_settings.get("lookup_k", 4))
+DISAMBIG_MAX_OPTIONS = int(_settings.get("disambig_max_options", 5))
+INTENT_MAX_TOKENS = int(_settings.get("intent_max_tokens", 200))
+SYNTHESIS_MAX_TOKENS = int(_settings.get("synthesis_max_tokens", 400))
+SYNTHESIS_MAX_WORDS = int(_settings.get("synthesis_max_words", 180))
+SEMANTIC_PROF_LIMIT = int(_settings.get("semantic_prof_limit", 3))
+YEAR_COURSE_PROF_LIMIT = int(_settings.get("year_course_prof_limit", 5))
+LOOKUP_PROF_LIMIT = int(_settings.get("lookup_prof_limit", 5))
+SINGLE_PROF_LIMIT = int(_settings.get("single_prof_limit", 1))
 
 _embeddings = HuggingFaceEmbeddings(
     model_name=_settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2"),
@@ -51,11 +66,12 @@ INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
 
 Fields:
-- kind: "semantic" | "ranking" | "lookup" | "disambig" | "off_topic"
+- kind: "semantic" | "ranking" | "lookup" | "disambig" | "comparison" | "off_topic"
   - semantic: teaching style, personality, clarity, helpfulness, course quality/experience, attendance policy, OR any question that names a specific professor
   - ranking: ONLY for metric-based superlatives with no specific prof or course named — highest/lowest RMP rating, easiest/hardest marker, who to avoid across a department
   - lookup: ONLY when asking WHO TEACHES a specific course code
   - disambig: professor referred to by last name only with no first name given
+  - comparison: asking which of two or more named professors is better, worse, or how they differ
   - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, other universities, etc.) — questions about McMaster course tools or systems (e.g. CalcCheck) are semantic, not off_topic
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name of a mentioned professor (only if it is clearly the last name), else null
@@ -80,9 +96,9 @@ Examples:
 {"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null,"course_level":null}
 {"kind":"semantic","department":"business","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"easiest first year business course low difficulty","rank_by":null,"rank_direction":null,"course_level":1}"""
 
-ANSWER_SYSTEM = """\
+ANSWER_SYSTEM = f"""\
 You answer questions about McMaster University professors using student review data.
-Be direct and specific. Name professors and course codes. Keep answers under 180 words.
+Be direct and specific. Name professors and course codes. Keep answers under {SYNTHESIS_MAX_WORDS} words.
 Use professor names exactly as they appear in the context — do not alter, shorten, or modify them in any way.
 When context includes course codes (e.g. COMMERCE 1BA3), you MUST name the specific course code — never say "his course" or "her class" without naming it.
 The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
@@ -103,6 +119,9 @@ async def query(req: QueryRequest):
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
+    if kind == "comparison":
+        return {"kind": "semantic", "answer": "I'm bad at doing comparisons of professors, maybe they'll get added later.", "professors": []}
+
     if kind == "ranking" and not intent.get("course_code"):
         return _handle_ranking(req.query, intent)
 
@@ -114,16 +133,6 @@ async def query(req: QueryRequest):
     full_name_matches = [row for name, row in _prof_by_full_name.items() if name in query_lower]
     if len(full_name_matches) == 1:
         return _handle_single_prof(req.query, intent, full_name_matches[0])
-
-    # Two-professor comparison: scan for capitalized words that each uniquely match a prof
-    cap_words = list(dict.fromkeys(re.findall(r'\b([A-Z][a-z]{2,})\b', req.query)))
-    comp_matches = []
-    for word in cap_words:
-        m = _professors[_professors["last_name"].str.lower() == word.lower()]
-        if len(m) == 1:
-            comp_matches.append(m.iloc[0])
-    if len(comp_matches) == 2:
-        return _handle_comparison(req.query, comp_matches[0], comp_matches[1])
 
     last_name = (intent.get("prof_last_name") or "").strip().lower()
     if last_name:
@@ -155,7 +164,7 @@ def _rerank(query: str, docs: list, top_n: int) -> list:
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
         model=INTENT_MODEL,
-        max_tokens=200,
+        max_tokens=INTENT_MAX_TOKENS,
         system=INTENT_SYSTEM,
         messages=[{"role": "user", "content": query}],
     )
@@ -193,7 +202,9 @@ def _handle_semantic(query: str, intent: dict) -> dict:
         return _handle_course_query(query, search_q, course_code)
 
     if course_level and not course_code:
-        return _handle_year_course_query(query, search_q, dept, int(course_level))
+        return _handle_year_course_query(query, search_q, dept, int(course_level),
+                                         rank_by=intent.get("rank_by"),
+                                         rank_direction=intent.get("rank_direction"))
 
     where = {"aspect": "teaching"}
     if dept:
@@ -210,7 +221,7 @@ def _handle_semantic(query: str, intent: dict) -> dict:
     docs = _rerank(query, docs, RERANK_TOP_N)
     context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
-    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=SEMANTIC_PROF_LIMIT)}
 
 
 def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
@@ -220,22 +231,31 @@ def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
 
     docs: list = []
-    for code in target_codes[:5]:
+    for code in target_codes[:MAX_EXPAND_CODES]:
         for aspect in ("course_info", "course"):
             docs.extend(_db.similarity_search(
-                search_q, k=3,
+                search_q, k=COURSE_QUERY_K,
                 filter={"$and": [{"aspect": {"$eq": aspect}}, {"course_code": {"$eq": code}}]},
             ))
 
     if not docs:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
 
-    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    context = "\n\n---\n\n".join(d.page_content for d in docs[:COURSE_CONTEXT_LIMIT])
     answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
 
-def _handle_year_course_query(query: str, search_q: str, dept: str, level: int) -> dict:
+def _prof_difficulty(name: str) -> float:
+    parts = name.split(" ", 1)
+    if len(parts) < 2:
+        return 5.0
+    row = _professors[(_professors["first_name"] == parts[0]) & (_professors["last_name"] == parts[1])]
+    return float(row.iloc[0]["rmp_avg_difficulty"]) if not row.empty else 5.0
+
+
+def _handle_year_course_query(query: str, search_q: str, dept: str, level: int,
+                               rank_by: str = None, rank_direction: str = None) -> dict:
     where: dict = {"aspect": {"$eq": "course"}}
     if dept:
         where = {"$and": [{"aspect": {"$eq": "course"}}, {"department": {"$eq": dept}}]}
@@ -246,10 +266,23 @@ def _handle_year_course_query(query: str, search_q: str, dept: str, level: int) 
     docs = [d for d in docs if d.metadata.get("course_code", "").split()[-1][:1] == str(level)]
     if not docs:
         return {"kind": "semantic", "answer": f"No review data found for year {level} courses in {dept or 'that department'}.", "professors": []}
+
+    if rank_by == "difficulty":
+        descending = rank_direction == "bottom"
+        seen_profs: dict[str, float] = {}
+        for d in docs:
+            name = d.metadata.get("name", "")
+            if name and name not in seen_profs:
+                seen_profs[name] = _prof_difficulty(name)
+        ranked_profs = set(
+            sorted(seen_profs, key=lambda n: seen_profs[n], reverse=descending)[:RANKING_TOP_N]
+        )
+        docs = [d for d in docs if d.metadata.get("name") in ranked_profs]
+
     docs = _rerank(query, docs, RERANK_TOP_N)
     context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
-    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=5)}
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=YEAR_COURSE_PROF_LIMIT)}
 
 
 def _handle_lookup(query: str, course_code: str) -> dict:
@@ -259,31 +292,19 @@ def _handle_lookup(query: str, course_code: str) -> dict:
         return {"kind": "lookup", "answer": f"No professors found for {course_code} in the database.", "professors": []}
 
     docs: list = []
-    for code in target_codes[:5]:
+    for code in target_codes[:MAX_EXPAND_CODES]:
         docs.extend(_db.similarity_search(
-            query, k=4,
+            query, k=LOOKUP_K,
             filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": code}}]},
         ))
 
     if not docs:
         return {"kind": "lookup", "answer": f"No professors found for {course_code} in the database.", "professors": []}
 
-    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    context = "\n\n---\n\n".join(d.page_content for d in docs[:LOOKUP_K])
     answer = _synthesize(query, context, docs)
-    return {"kind": "lookup", "answer": answer, "professors": _unique_profs(docs, limit=5)}
+    return {"kind": "lookup", "answer": answer, "professors": _unique_profs(docs, limit=LOOKUP_PROF_LIMIT)}
 
-
-def _handle_comparison(query: str, prof_a: pd.Series, prof_b: pd.Series) -> dict:
-    name_a = f"{prof_a['first_name']} {prof_a['last_name']}"
-    name_b = f"{prof_b['first_name']} {prof_b['last_name']}"
-    docs_a = _db.similarity_search(query, k=4, filter={"name": {"$eq": name_a}})
-    docs_b = _db.similarity_search(query, k=4, filter={"name": {"$eq": name_b}})
-    all_docs = docs_a + docs_b
-    if not all_docs:
-        return {"kind": "semantic", "answer": f"No review data found for {name_a} or {name_b}.", "professors": []}
-    context = "\n\n---\n\n".join(d.page_content for d in all_docs[:6])
-    answer = _synthesize(query, context, all_docs)
-    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(all_docs, limit=2)}
 
 
 def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
@@ -305,7 +326,7 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     docs = other_docs + course_docs
     context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
-    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=1)}
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=SINGLE_PROF_LIMIT)}
 
 
 def _handle_ranking(query: str, intent: dict) -> dict:
@@ -333,15 +354,15 @@ def _handle_ranking(query: str, intent: dict) -> dict:
 
     if rank_by == "difficulty":
         diff_ascending = rank_direction != "bottom"
-        df = df.sort_values("rmp_avg_difficulty", ascending=diff_ascending).head(5)
+        df = df.sort_values("rmp_avg_difficulty", ascending=diff_ascending).head(RANKING_TOP_N)
         label = "Easiest" if diff_ascending else "Hardest"
         header = f"{label} markers{scope}{level_scope}:"
     elif rank_by == "count":
-        df = df.sort_values("rmp_num_ratings", ascending=ascending).head(5)
+        df = df.sort_values("rmp_num_ratings", ascending=ascending).head(RANKING_TOP_N)
         label = "Most" if not ascending else "Fewest"
         header = f"{label} reviewed professors{scope}{level_scope}:"
     else:
-        df = df.sort_values("rmp_avg_rating", ascending=ascending).head(5)
+        df = df.sort_values("rmp_avg_rating", ascending=ascending).head(RANKING_TOP_N)
         header = f"{'Lowest' if ascending else 'Top'}-rated professors{scope}{level_scope}:"
 
     profs = [
@@ -358,14 +379,14 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     for _, prof_row in df.iterrows():
         prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
         d = _db.similarity_search(
-            query, k=2,
+            query, k=RANKING_TEACHING_K,
             filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "teaching"}}]},
         )
         docs.extend(d)
         if course_level:
             level_str = str(int(course_level))
             course_d = _db.similarity_search(
-                query, k=4,
+                query, k=RANKING_COURSE_K,
                 filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "course"}}]},
             )
             docs.extend(
@@ -397,7 +418,7 @@ def _disambig_response(last_name: str, matches: pd.DataFrame) -> dict:
             "rmp_rating": round(float(r["rmp_avg_rating"]), 1),
             "rmp_num_ratings": int(r["rmp_num_ratings"]),
         }
-        for _, r in matches.head(5).iterrows()
+        for _, r in matches.head(DISAMBIG_MAX_OPTIONS).iterrows()
     ]
     return {
         "kind": "disambig",
@@ -432,16 +453,19 @@ def _rating_header(docs) -> str:
     return "Objective RMP ratings:\n" + "\n".join(lines) if lines else ""
 
 
-def _synthesize(query: str, context: str, docs=None) -> str:
+def _synthesize(query: str, context: str, docs=None, hint: str = None) -> str:
     if docs:
         header = _rating_header(docs)
         if header:
             context = header + "\n\n---\n\n" + context
     today = datetime.date.today().strftime("%B %Y")
+    system = f"Today is {today}.\n\n{ANSWER_SYSTEM}"
+    if hint:
+        system += f"\n\n{hint}"
     msg = _client.messages.create(
         model=SYNTHESIS_MODEL,
-        max_tokens=400,
-        system=f"Today is {today}.\n\n{ANSWER_SYSTEM}",
+        max_tokens=SYNTHESIS_MAX_TOKENS,
+        system=system,
         messages=[{"role": "user", "content": f"Question: {query}\n\nContext:\n{context}"}],
     )
     return msg.content[0].text
