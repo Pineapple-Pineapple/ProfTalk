@@ -72,6 +72,7 @@ Example: {"kind":"semantic","department":"computer science","prof_last_name":nul
 ANSWER_SYSTEM = """\
 You answer questions about McMaster University professors using student review data.
 Be direct and specific. Name professors. Keep answers under 180 words.
+Use professor names exactly as they appear in the context — do not alter, shorten, or modify them in any way.
 The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
 Many RMP reviews are sarcastic; reconcile them with the actual score.
 Reviews include the month and year they were written in brackets — factor in recency when relevant.
