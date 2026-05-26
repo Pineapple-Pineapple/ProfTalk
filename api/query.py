@@ -24,6 +24,10 @@ _db = Chroma(persist_directory=str(VECTOR_DB_DIR), embedding_function=_embedding
 _professors = pd.read_csv(ARTIFACTS_DIR / "professors.csv")
 _courses = pd.read_csv(ARTIFACTS_DIR / "courses.csv")
 _course_codes: set[str] = set(_courses["course_code"].dropna())
+_prof_by_full_name: dict[str, pd.Series] = {
+    f"{r['first_name']} {r['last_name']}".lower(): r
+    for _, r in _professors.iterrows()
+}
 _client = anthropic.Anthropic()
 
 INTENT_SYSTEM = """\
@@ -31,19 +35,29 @@ Classify a question about McMaster professors. Reply with valid JSON only, no ma
 
 Fields:
 - kind: "semantic" | "ranking" | "lookup" | "disambig" | "off_topic"
-  - semantic: teaching style, personality, clarity, helpfulness, course quality/experience, attendance policy, what a course is like
-  - ranking: top/best/worst/highest/lowest rated, easiest/hardest marker, who to avoid
-  - lookup: ONLY when asking WHO TEACHES a specific course code (e.g. "who teaches COMPSCI 2XC3?")
-  - disambig: professor referred to by a common last name only with multiple possible matches
-  - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, unrelated topics)
+  - semantic: teaching style, personality, clarity, helpfulness, course quality/experience, attendance policy, OR any question that names a specific professor
+  - ranking: ONLY for metric-based superlatives with no specific prof or course named — highest/lowest RMP rating, easiest/hardest marker, who to avoid across a department
+  - lookup: ONLY when asking WHO TEACHES a specific course code
+  - disambig: professor referred to by last name only with no first name given
+  - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, etc.)
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name if a specific professor is mentioned, else null
+- prof_first_name: first name if mentioned alongside last name, else null
 - course_code: normalized course code if mentioned (e.g. "COMPSCI 2XC3"), else null
 - semantic_query: rephrase for embedding search, expand abbreviations
-- rank_by: "rating" | "difficulty" — use "difficulty" for easiest/hardest marker questions, else "rating"
-- rank_direction: "top" | "bottom" — use "bottom" for avoid/worst/lowest/hardest, else "top"
+- rank_by: "rating" | "difficulty" — use "difficulty" for easiest/hardest marker, else "rating"
+- rank_direction: "top" | "bottom" — "top" = best/highest/easiest, "bottom" = worst/lowest/hardest/avoid
 
-Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null}"""
+Rules:
+- A specific professor name → always kind="semantic"
+- A specific course code with a quality/recommendation question → kind="semantic" with course_code set
+- "who teaches X?" → kind="lookup"
+- "who is the best/worst in [dept]?" with no course or prof → kind="ranking" ONLY if the question is purely about RMP score, not teaching qualities
+- Questions about teaching qualities (clarity, helpfulness, approachability, who explains well, good for X year) → kind="semantic" even if phrased as "who is best at X"
+- "easiest marker" → rank_by="difficulty", rank_direction="top"
+- "hardest marker" or "who to avoid" → rank_by="difficulty"/"rating", rank_direction="bottom"
+
+Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null}"""
 
 ANSWER_SYSTEM = """\
 You answer questions about McMaster University professors using student review data.
@@ -65,11 +79,17 @@ async def query(req: QueryRequest):
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
-    if kind == "ranking":
+    if kind == "ranking" and not intent.get("course_code"):
         return _handle_ranking(intent)
 
     if kind == "lookup" and intent.get("course_code"):
-        return _handle_lookup(req.query, _resolve_course_code(intent["course_code"]))
+        return _handle_lookup(req.query, intent["course_code"])
+
+    # Full-name match: catches post-disambig queries like "Tell me about Lydia Chen in ..."
+    query_lower = req.query.lower()
+    full_name_matches = [row for name, row in _prof_by_full_name.items() if name in query_lower]
+    if len(full_name_matches) == 1:
+        return _handle_single_prof(req.query, intent, full_name_matches[0])
 
     last_name = (intent.get("prof_last_name") or "").strip().lower()
     if last_name:
@@ -99,14 +119,18 @@ def _extract_intent(query: str) -> dict:
         return {"kind": "semantic", "semantic_query": query}
 
 
-def _resolve_course_code(code: str) -> str:
+def _expand_partial_code(code: str) -> list[str]:
     if code in _course_codes:
-        return code
+        return [code]
     normalized = code.upper().replace(" ", "")
     matches = [c for c in _course_codes if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
-    if len(matches) == 1:
-        return matches[0]
-    return code
+    if not matches:
+        # Haiku may prefix a wrong department — strip it and try just the numeric suffix
+        m = re.search(r'(\d\w+)$', normalized)
+        if m:
+            suffix = m.group(1)
+            matches = [c for c in _course_codes if c.replace(" ", "").endswith(suffix)]
+    return matches
 
 
 def _handle_semantic(query: str, intent: dict) -> dict:
@@ -115,7 +139,7 @@ def _handle_semantic(query: str, intent: dict) -> dict:
     course_code = (intent.get("course_code") or "").strip()
 
     if course_code:
-        return _handle_course_query(query, search_q, _resolve_course_code(course_code))
+        return _handle_course_query(query, search_q, course_code)
 
     where = {"aspect": "teaching"}
     if dept:
@@ -135,11 +159,7 @@ def _handle_semantic(query: str, intent: dict) -> dict:
 
 
 def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
-    normalized = course_code.upper().replace(" ", "")
-    if course_code in _course_codes:
-        target_codes = [course_code]
-    else:
-        target_codes = [c for c in _course_codes if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
+    target_codes = _expand_partial_code(course_code)
 
     if not target_codes:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
@@ -161,10 +181,18 @@ def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
 
 
 def _handle_lookup(query: str, course_code: str) -> dict:
-    docs = _db.similarity_search(
-        query, k=6,
-        filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": course_code}}]},
-    )
+    target_codes = _expand_partial_code(course_code)
+
+    if not target_codes:
+        return {"kind": "lookup", "answer": f"No professors found for {course_code} in the database.", "professors": []}
+
+    docs: list = []
+    for code in target_codes[:5]:
+        docs.extend(_db.similarity_search(
+            query, k=4,
+            filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": code}}]},
+        ))
+
     if not docs:
         return {"kind": "lookup", "answer": f"No professors found for {course_code} in the database.", "professors": []}
 
