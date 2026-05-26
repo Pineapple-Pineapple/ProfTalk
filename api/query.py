@@ -76,13 +76,15 @@ Rules:
 - "easiest marker" → rank_by="difficulty", rank_direction="top"
 - "hardest marker" or "who to avoid" → rank_by="difficulty"/"rating", rank_direction="bottom"
 - "most reviews" / "most reviewed" → rank_by="count", rank_direction="top"
-
-Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null}"""
+Examples:
+{"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null,"course_level":null}
+{"kind":"semantic","department":"business","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"easiest first year business course low difficulty","rank_by":null,"rank_direction":null,"course_level":1}"""
 
 ANSWER_SYSTEM = """\
 You answer questions about McMaster University professors using student review data.
-Be direct and specific. Name professors. Keep answers under 180 words.
+Be direct and specific. Name professors and course codes. Keep answers under 180 words.
 Use professor names exactly as they appear in the context — do not alter, shorten, or modify them in any way.
+When context includes course codes (e.g. COMMERCE 1BA3), you MUST name the specific course code — never say "his course" or "her class" without naming it.
 The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
 Many RMP reviews are sarcastic; reconcile them with the actual score.
 Reviews include the month and year they were written in brackets — factor in recency when relevant.
@@ -185,9 +187,13 @@ def _handle_semantic(query: str, intent: dict) -> dict:
     search_q = intent.get("semantic_query") or query
     dept = (intent.get("department") or "").strip().lower()
     course_code = (intent.get("course_code") or "").strip()
+    course_level = intent.get("course_level")
 
     if course_code:
         return _handle_course_query(query, search_q, course_code)
+
+    if course_level and not course_code:
+        return _handle_year_course_query(query, search_q, dept, int(course_level))
 
     where = {"aspect": "teaching"}
     if dept:
@@ -227,6 +233,23 @@ def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
     answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
+
+
+def _handle_year_course_query(query: str, search_q: str, dept: str, level: int) -> dict:
+    where: dict = {"aspect": {"$eq": "course"}}
+    if dept:
+        where = {"$and": [{"aspect": {"$eq": "course"}}, {"department": {"$eq": dept}}]}
+    try:
+        docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter=where)
+    except Exception:
+        docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter={"aspect": {"$eq": "course"}})
+    docs = [d for d in docs if d.metadata.get("course_code", "").split()[-1][:1] == str(level)]
+    if not docs:
+        return {"kind": "semantic", "answer": f"No review data found for year {level} courses in {dept or 'that department'}.", "professors": []}
+    docs = _rerank(query, docs, RERANK_TOP_N)
+    context = "\n\n---\n\n".join(d.page_content for d in docs)
+    answer = _synthesize(query, context, docs)
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=5)}
 
 
 def _handle_lookup(query: str, course_code: str) -> dict:
@@ -339,9 +362,27 @@ def _handle_ranking(query: str, intent: dict) -> dict:
             filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "teaching"}}]},
         )
         docs.extend(d)
+        if course_level:
+            level_str = str(int(course_level))
+            course_d = _db.similarity_search(
+                query, k=4,
+                filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "course"}}]},
+            )
+            docs.extend(
+                cd for cd in course_d
+                if cd.metadata.get("course_code", "").split()[-1][:1] == level_str
+            )
 
     if docs:
-        answer = _synthesize(query, "\n\n---\n\n".join(d.page_content for d in docs), docs)
+        context = "\n\n---\n\n".join(d.page_content for d in docs)
+        answer = _synthesize(query, context, docs)
+        if course_level:
+            for d in docs:
+                if d.metadata.get("aspect") == "course":
+                    name = d.metadata.get("name", "")
+                    code = d.metadata.get("course_code", "")
+                    if name and code and name in answer and code not in answer:
+                        answer = answer.replace(name, f"{name} ({code})", 1)
     else:
         answer = header
 
