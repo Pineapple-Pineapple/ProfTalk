@@ -39,14 +39,14 @@ Fields:
   - ranking: ONLY for metric-based superlatives with no specific prof or course named — highest/lowest RMP rating, easiest/hardest marker, who to avoid across a department
   - lookup: ONLY when asking WHO TEACHES a specific course code
   - disambig: professor referred to by last name only with no first name given
-  - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, etc.)
+  - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, other universities, etc.) — questions about McMaster course tools or systems (e.g. CalcCheck) are semantic, not off_topic
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name if a specific professor is mentioned, else null
 - prof_first_name: first name if mentioned alongside last name, else null
 - course_code: normalized course code if mentioned (e.g. "COMPSCI 2XC3"), else null
 - semantic_query: rephrase for embedding search, expand abbreviations
-- rank_by: "rating" | "difficulty" — use "difficulty" for easiest/hardest marker, else "rating"
-- rank_direction: "top" | "bottom" — "top" = best/highest/easiest, "bottom" = worst/lowest/hardest/avoid
+- rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
+- rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
 
 Rules:
 - A specific professor name → always kind="semantic"
@@ -56,6 +56,7 @@ Rules:
 - Questions about teaching qualities (clarity, helpfulness, approachability, who explains well, good for X year) → kind="semantic" even if phrased as "who is best at X"
 - "easiest marker" → rank_by="difficulty", rank_direction="top"
 - "hardest marker" or "who to avoid" → rank_by="difficulty"/"rating", rank_direction="bottom"
+- "most reviews" / "most reviewed" → rank_by="count", rank_direction="top"
 
 Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null}"""
 
@@ -91,6 +92,16 @@ async def query(req: QueryRequest):
     if len(full_name_matches) == 1:
         return _handle_single_prof(req.query, intent, full_name_matches[0])
 
+    # Two-professor comparison: scan for capitalized words that each uniquely match a prof
+    cap_words = list(dict.fromkeys(re.findall(r'\b([A-Z][a-z]{2,})\b', req.query)))
+    comp_matches = []
+    for word in cap_words:
+        m = _professors[_professors["last_name"].str.lower() == word.lower()]
+        if len(m) == 1:
+            comp_matches.append(m.iloc[0])
+    if len(comp_matches) == 2:
+        return _handle_comparison(req.query, comp_matches[0], comp_matches[1])
+
     last_name = (intent.get("prof_last_name") or "").strip().lower()
     if last_name:
         matches = _professors[_professors["last_name"].str.lower() == last_name]
@@ -101,6 +112,10 @@ async def query(req: QueryRequest):
 
     return _handle_semantic(req.query, intent)
 
+
+_COURSE_ENTITIES = {
+    "calccheck": "COMPSCI 2LC3",
+}
 
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
@@ -114,9 +129,20 @@ def _extract_intent(query: str) -> dict:
     if m:
         text = m.group(0)
     try:
-        return json.loads(text)
+        intent = json.loads(text)
     except Exception:
-        return {"kind": "semantic", "semantic_query": query}
+        intent = {"kind": "semantic", "semantic_query": query}
+
+    # Known McMaster-specific course entities that Haiku may not recognise
+    query_lower = query.lower()
+    for entity, course_code in _COURSE_ENTITIES.items():
+        if entity in query_lower:
+            intent["kind"] = "semantic"
+            if not intent.get("course_code"):
+                intent["course_code"] = course_code
+            break
+
+    return intent
 
 
 def _expand_partial_code(code: str) -> list[str]:
@@ -201,6 +227,19 @@ def _handle_lookup(query: str, course_code: str) -> dict:
     return {"kind": "lookup", "answer": answer, "professors": _unique_profs(docs, limit=5)}
 
 
+def _handle_comparison(query: str, prof_a: pd.Series, prof_b: pd.Series) -> dict:
+    name_a = f"{prof_a['first_name']} {prof_a['last_name']}"
+    name_b = f"{prof_b['first_name']} {prof_b['last_name']}"
+    docs_a = _db.similarity_search(query, k=4, filter={"name": {"$eq": name_a}})
+    docs_b = _db.similarity_search(query, k=4, filter={"name": {"$eq": name_b}})
+    all_docs = docs_a + docs_b
+    if not all_docs:
+        return {"kind": "semantic", "answer": f"No review data found for {name_a} or {name_b}.", "professors": []}
+    context = "\n\n---\n\n".join(d.page_content for d in all_docs[:6])
+    answer = _synthesize(query, context, all_docs)
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(all_docs, limit=2)}
+
+
 def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
     docs = _db.similarity_search(
@@ -224,7 +263,8 @@ def _handle_ranking(intent: dict) -> dict:
     df = _professors.copy()
     if dept:
         df = df[df["department"].str.lower().str.contains(dept, na=False)]
-    df = df[df["rmp_num_ratings"] >= 20]
+    if rank_by != "count":
+        df = df[df["rmp_num_ratings"] >= 20]
 
     scope = f" in {dept}" if dept else ""
 
@@ -233,6 +273,10 @@ def _handle_ranking(intent: dict) -> dict:
         df = df.sort_values("rmp_avg_difficulty", ascending=diff_ascending).head(5)
         label = "Easiest" if diff_ascending else "Hardest"
         answer = f"{label} markers{scope} (by difficulty rating):"
+    elif rank_by == "count":
+        df = df.sort_values("rmp_num_ratings", ascending=ascending).head(5)
+        label = "Most" if not ascending else "Fewest"
+        answer = f"{label} reviewed professors{scope}:"
     else:
         df = df.sort_values("rmp_avg_rating", ascending=ascending).head(5)
         if ascending:
