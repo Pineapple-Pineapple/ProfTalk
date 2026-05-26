@@ -27,6 +27,8 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/pineapple-pineapple/proftalk:latest
+          cache-from: type=registry,ref=ghcr.io/pineapple-pineapple/proftalk:buildcache
+          cache-to: type=registry,ref=ghcr.io/pineapple-pineapple/proftalk:buildcache,mode=max
 
       - name: Deploy to server
         uses: appleboy/ssh-action@v1
