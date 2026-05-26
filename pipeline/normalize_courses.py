@@ -50,7 +50,7 @@ def scrape_canonical_courses(raw_dir: Path) -> tuple[list[str], dict[str, dict]]
             if m:
                 code = f"{m.group(1)} {m.group(2)}"
                 title = re.sub(r"^[A-Z0-9]+\s+\d[A-Z0-9]{2,4}\s*[-–]\s*", "", text).strip() or None
-                href = link["href"].lstrip("/")
+                href = str(link["href"]).lstrip("/")
                 courses[code] = {"url": f"{CALENDAR_BASE}/{href}", "title": title}
 
         time.sleep(0.2)
