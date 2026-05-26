@@ -133,15 +133,23 @@ def _handle_semantic(query: str, intent: dict) -> dict:
 
 
 def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
-    docs = _db.similarity_search(
-        search_q, k=6,
-        filter={"$and": [{"aspect": {"$eq": "course_info"}}, {"course_code": {"$eq": course_code}}]},
-    )
-    if not docs:
-        docs = _db.similarity_search(
-            search_q, k=6,
-            filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": course_code}}]},
-        )
+    normalized = course_code.upper().replace(" ", "")
+    if course_code in _course_codes:
+        target_codes = [course_code]
+    else:
+        target_codes = [c for c in _course_codes if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
+
+    if not target_codes:
+        return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
+
+    docs: list = []
+    for code in target_codes[:5]:
+        for aspect in ("course_info", "course"):
+            docs.extend(_db.similarity_search(
+                search_q, k=3,
+                filter={"$and": [{"aspect": {"$eq": aspect}}, {"course_code": {"$eq": code}}]},
+            ))
+
     if not docs:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
 
