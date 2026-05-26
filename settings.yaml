@@ -1,3 +1,4 @@
 output_dir: data/raw
 artifacts_dir: data/artifacts
+vector_db_dir: data/vector_db
 school_id: U2Nob29sLTE0NDA=

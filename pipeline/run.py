@@ -4,6 +4,7 @@ import pathlib
 import sys
 import yaml
 
+from pipeline.embed import build_vector_store
 from pipeline.fetch_professors import fetch_professors
 from pipeline.fetch_reviews import fetch_reviews
 from pipeline.ingest import build_all
@@ -25,12 +26,14 @@ except FileNotFoundError:
 try:
     OUTPUT_DIR = pathlib.Path(_settings["output_dir"])
     ARTIFACTS_DIR = pathlib.Path(_settings["artifacts_dir"])
+    VECTOR_DB_DIR = pathlib.Path(_settings["vector_db_dir"])
     SCHOOL_ID = _settings["school_id"]
 except KeyError as e:
     sys.exit(f"Error: missing required key {e} in {_SETTINGS_PATH}")
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
 RMP_URL = "https://www.ratemyprofessors.com/graphql"
 RMP_HEADERS = {
     "Content-Type": "application/json",
@@ -75,7 +78,7 @@ def cmd_normalize():
 
 def main():
     parser = argparse.ArgumentParser(prog="pipeline.run")
-    parser.add_argument("command", choices=["scrape", "fetch", "normalize", "ingest", "all"])
+    parser.add_argument("command", choices=["scrape", "fetch", "normalize", "ingest", "embed", "all"])
     args = parser.parse_args()
 
     if args.command == "scrape":
@@ -86,6 +89,8 @@ def main():
         cmd_normalize()
     elif args.command == "ingest":
         build_all(OUTPUT_DIR, ARTIFACTS_DIR)
+    elif args.command == "embed":
+        build_vector_store(ARTIFACTS_DIR, VECTOR_DB_DIR)
     elif args.command == "all":
         cmd_scrape()
         cmd_fetch()
