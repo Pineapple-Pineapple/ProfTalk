@@ -1,3 +1,6 @@
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+
 export default function AnswerView({ query, result, resolvedProf, isLoading, onNew, onDisambig }) {
   return (
     <div className="answer">
@@ -68,7 +71,9 @@ function AnswerBlock({ result }) {
   return (
     <div className="block">
       <div className={`blockKind${result.kind === 'error' ? ' warn' : ''}`}>{kindLabel}</div>
-      <div className="blockText">{result.answer}</div>
+      <div className="blockText">
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{result.answer}</ReactMarkdown>
+      </div>
       {result.professors?.length > 0 && (
         <div className="profList">
           {result.professors.map((p, i) => (
