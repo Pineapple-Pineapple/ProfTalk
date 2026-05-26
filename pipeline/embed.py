@@ -2,13 +2,15 @@ import pathlib
 import shutil
 
 import pandas as pd
+import yaml
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from tqdm import tqdm
 
-EMBEDDING_MODEL = "sentence-transformers/all-mpnet-base-v2"
-MIN_COURSE_REVIEWS = 3
+_settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
+EMBEDDING_MODEL: str = _settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2")
+MIN_COURSE_REVIEWS: int = int(_settings.get("min_course_reviews", 3))
 
 
 def _safe_float(val) -> float:

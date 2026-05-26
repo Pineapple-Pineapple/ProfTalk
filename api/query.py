@@ -9,15 +9,21 @@ from fastapi import APIRouter
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from pydantic import BaseModel
+from sentence_transformers import CrossEncoder
 
 router = APIRouter()
 
 _settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
 ARTIFACTS_DIR = pathlib.Path(_settings["artifacts_dir"])
 VECTOR_DB_DIR = pathlib.Path(_settings["vector_db_dir"])
+INTENT_MODEL = _settings.get("intent_model", "claude-haiku-4-5-20251001")
+SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
+RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
+RETRIEVAL_K = int(_settings.get("retrieval_k", 20))
+RERANK_TOP_N = int(_settings.get("rerank_top_n", 5))
 
 _embeddings = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-mpnet-base-v2",
+    model_name=_settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2"),
     encode_kwargs={"normalize_embeddings": True},
 )
 _db = Chroma(persist_directory=str(VECTOR_DB_DIR), embedding_function=_embeddings)
@@ -29,6 +35,7 @@ _prof_by_full_name: dict[str, pd.Series] = {
     for _, r in _professors.iterrows()
 }
 _client = anthropic.Anthropic()
+_reranker = CrossEncoder(_settings.get("reranker_model", "cross-encoder/ms-marco-MiniLM-L-6-v2"))
 
 INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
@@ -113,9 +120,17 @@ async def query(req: QueryRequest):
     return _handle_semantic(req.query, intent)
 
 
+def _rerank(query: str, docs: list, top_n: int) -> list:
+    if len(docs) <= top_n:
+        return docs
+    pairs = [(query, doc.page_content) for doc in docs]
+    scores = _reranker.predict(pairs)
+    return [doc for _, doc in sorted(zip(scores, docs), key=lambda x: x[0], reverse=True)[:top_n]]
+
+
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=INTENT_MODEL,
         max_tokens=200,
         system=INTENT_SYSTEM,
         messages=[{"role": "user", "content": query}],
@@ -157,14 +172,15 @@ def _handle_semantic(query: str, intent: dict) -> dict:
         where = {"$and": [{"aspect": {"$eq": "teaching"}}, {"department": {"$eq": dept}}]}
 
     try:
-        docs = _db.similarity_search(search_q, k=5, filter=where)
+        docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter=where)
     except Exception:
-        docs = _db.similarity_search(search_q, k=5, filter={"aspect": "teaching"})
+        docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter={"aspect": "teaching"})
 
     if not docs:
         return {"kind": "error", "answer": "No results found for that question."}
 
-    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    docs = _rerank(query, docs, RERANK_TOP_N)
+    context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
@@ -249,7 +265,7 @@ def _handle_ranking(intent: dict) -> dict:
     if dept:
         df = df[df["department"].str.lower().str.contains(dept, na=False)]
     if rank_by != "count":
-        df = df[df["rmp_num_ratings"] >= 20]
+        df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
 
     scope = f" in {dept}" if dept else ""
 
@@ -330,7 +346,7 @@ def _synthesize(query: str, context: str, docs=None) -> str:
         if header:
             context = header + "\n\n---\n\n" + context
     msg = _client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=SYNTHESIS_MODEL,
         max_tokens=400,
         system=ANSWER_SYSTEM,
         messages=[{"role": "user", "content": f"Question: {query}\n\nContext:\n{context}"}],

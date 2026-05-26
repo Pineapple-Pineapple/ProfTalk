@@ -2,3 +2,13 @@ output_dir: data/raw
 artifacts_dir: data/artifacts
 vector_db_dir: data/vector_db
 school_id: U2Nob29sLTE0NDA=
+
+intent_model: claude-haiku-4-5-20251001
+synthesis_model: claude-haiku-4-5-20251001
+embedding_model: sentence-transformers/all-mpnet-base-v2
+reranker_model: cross-encoder/ms-marco-MiniLM-L-6-v2
+
+ranking_min_reviews: 20
+min_course_reviews: 3
+retrieval_k: 20
+rerank_top_n: 5
