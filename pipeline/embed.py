@@ -11,6 +11,7 @@ from tqdm import tqdm
 _settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
 EMBEDDING_MODEL: str = _settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2")
 MIN_COURSE_REVIEWS: int = int(_settings.get("min_course_reviews", 3))
+RECENCY_YEARS: int = int(_settings.get("recency_years", 3))
 
 
 def _safe_float(val) -> float:
@@ -29,6 +30,12 @@ def _safe_int(val) -> int:
 
 def _balanced_sample(df: pd.DataFrame, n: int, rating_col: str) -> pd.DataFrame:
     df = df.dropna(subset=["comment", rating_col])
+    if "date" in df.columns:
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.DateOffset(years=RECENCY_YEARS)
+        dates = pd.to_datetime(df["date"], errors="coerce", utc=True, format="mixed")
+        recent = df[dates >= cutoff]
+        if len(recent) >= max(3, n // 2):
+            df = recent
     if len(df) <= n:
         return df
     half = n // 2
@@ -41,7 +48,13 @@ def _format_reviews(df: pd.DataFrame) -> str:
     lines = []
     for _, r in df.iterrows():
         grade = f" [grade: {r['grade']}]" if pd.notna(r.get("grade")) else ""
-        lines.append(f'"{r["comment"]}"' + grade)
+        when = ""
+        if pd.notna(r.get("date")):
+            try:
+                when = f" [{pd.to_datetime(r['date']).strftime('%B %Y')}]"
+            except Exception:
+                pass
+        lines.append(f'"{r["comment"]}"{grade}{when}')
     return "\n".join(lines)
 
 
@@ -115,17 +128,14 @@ def _build_prof_course_docs(
                 f"\nPrerequisites: {c.get('prerequisites') or 'None'}"
             )
 
-        review_lines = []
-        for _, r in _balanced_sample(group, 15, "helpfulness_rating").iterrows():
-            grade = f" [grade: {r['grade']}]" if pd.notna(r.get("grade")) else ""
-            review_lines.append(f'"{r["comment"]}"' + grade)
+        reviews_text = _format_reviews(_balanced_sample(group, 15, "helpfulness_rating"))
 
         doc_id = f"rmp_{pid}_{str(course_code).replace(' ', '_')}"
         docs.append(Document(
             page_content=(
                 f"Professor {name} teaching {course_code} — {dept}{course_info}\n\n"
                 f"What students say about {name} for {course_code}:\n"
-                + "\n".join(review_lines)
+                + reviews_text
             ),
             metadata={
                 "prof_id": str(pid),
@@ -154,8 +164,7 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
         if not bool(c["has_reviews"]):
             continue
 
-        sample = _balanced_sample(group, 20, "helpfulness_rating")
-        review_lines = [f'"{r["comment"]}"' for _, r in sample.iterrows()]
+        reviews_text = _format_reviews(_balanced_sample(group, 20, "helpfulness_rating"))
 
         docs.append(Document(
             page_content=(
@@ -163,7 +172,7 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
                 f"Description: {c['description']}\n"
                 f"Prerequisites: {c.get('prerequisites') or 'None'}\n\n"
                 f"What students say about this course:\n"
-                + "\n".join(review_lines)
+                + reviews_text
             ),
             metadata={
                 "course_code": course_code,

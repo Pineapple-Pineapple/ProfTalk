@@ -1,3 +1,4 @@
+import datetime
 import json
 import pathlib
 import re
@@ -73,6 +74,7 @@ You answer questions about McMaster University professors using student review d
 Be direct and specific. Name professors. Keep answers under 180 words.
 The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
 Many RMP reviews are sarcastic; reconcile them with the actual score.
+Reviews include the month and year they were written in brackets — factor in recency when relevant.
 Do not say "based on the data" or "according to reviews" — just answer."""
 
 
@@ -362,10 +364,11 @@ def _synthesize(query: str, context: str, docs=None) -> str:
         header = _rating_header(docs)
         if header:
             context = header + "\n\n---\n\n" + context
+    today = datetime.date.today().strftime("%B %Y")
     msg = _client.messages.create(
         model=SYNTHESIS_MODEL,
         max_tokens=400,
-        system=ANSWER_SYSTEM,
+        system=f"Today is {today}.\n\n{ANSWER_SYSTEM}",
         messages=[{"role": "user", "content": f"Question: {query}\n\nContext:\n{context}"}],
     )
     return msg.content[0].text
