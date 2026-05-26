@@ -90,7 +90,7 @@ export default function App() {
 
       <footer className="footbar">
         <span />
-        <span>McMaster · RateMyProfessors data</span>
+        <span>Made by Pineapple-Pineapple on GitHub</span>
       </footer>
     </div>
   )
