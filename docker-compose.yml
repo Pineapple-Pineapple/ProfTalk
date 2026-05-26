@@ -3,7 +3,7 @@ services:
     image: ghcr.io/pineapple-pineapple/proftalk:latest
     restart: always
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - /opt/proftalk/data:/app/data
       - /opt/proftalk/settings.yaml:/app/settings.yaml:ro
