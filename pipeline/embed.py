@@ -51,7 +51,7 @@ def _format_reviews(df: pd.DataFrame) -> str:
         when = ""
         if pd.notna(r.get("date")):
             try:
-                when = f" [{pd.to_datetime(r['date']).strftime('%B %Y')}]"
+                when = f" [{pd.to_datetime(str(r['date']).replace(' UTC', '')).strftime('%B %Y')}]"
             except Exception:
                 pass
         lines.append(f'"{r["comment"]}"{grade}{when}')

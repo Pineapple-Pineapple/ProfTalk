@@ -1,22 +1,4 @@
 :root {
-  color-scheme: light;
-  --accent:      oklch(0.48 0.08 25);
-  --accent-2:    oklch(0.42 0.09 25);
-  --accent-soft: oklch(0.95 0.018 25);
-  --ink:    #1a1816;
-  --ink-2:  #54504a;
-  --ink-3:  #8a857d;
-  --ink-4:  #b8b3aa;
-  --paper:  #f6f3ee;
-  --paper-2:#efece6;
-  --bg-radial-from: #faf8f3;
-  --card:   #ffffff;
-  --rule:   rgba(26,24,22,0.10);
-  --rule-2: rgba(26,24,22,0.06);
-  --dot:    rgba(26,24,22,0.08);
-}
-
-[data-theme="dark"] {
   color-scheme: dark;
   --accent:      oklch(0.72 0.10 25);
   --accent-2:    oklch(0.80 0.10 25);
