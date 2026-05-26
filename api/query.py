@@ -263,8 +263,8 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
         [d for d in all_docs if d.metadata.get("aspect") == "course"],
         key=lambda d: d.metadata.get("num_ratings", 0),
         reverse=True,
-    )[:4]
-    other_docs = _rerank(query, [d for d in all_docs if d.metadata.get("aspect") != "course"], 3)
+    )[:RERANK_TOP_N]
+    other_docs = _rerank(query, [d for d in all_docs if d.metadata.get("aspect") != "course"], RERANK_TOP_N)
 
     docs = other_docs + course_docs
     context = "\n\n---\n\n".join(d.page_content for d in docs)
