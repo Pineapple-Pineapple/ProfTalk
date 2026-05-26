@@ -1,5 +1,6 @@
 import json
 import pathlib
+import re
 
 import anthropic
 import pandas as pd
@@ -21,23 +22,28 @@ _embeddings = HuggingFaceEmbeddings(
 )
 _db = Chroma(persist_directory=str(VECTOR_DB_DIR), embedding_function=_embeddings)
 _professors = pd.read_csv(ARTIFACTS_DIR / "professors.csv")
+_courses = pd.read_csv(ARTIFACTS_DIR / "courses.csv")
+_course_codes: set[str] = set(_courses["course_code"].dropna())
 _client = anthropic.Anthropic()
 
 INTENT_SYSTEM = """\
-Classify a question about McMaster professors. Reply with valid JSON only.
+Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
 
 Fields:
-- kind: "semantic" | "ranking" | "lookup" | "disambig"
-  - semantic: teaching style, personality, clarity, helpfulness
-  - ranking: top/best/worst/highest/lowest rated, easiest/hardest marker
-  - lookup: who teaches a specific course code
-  - disambig: professor referred to by a common last name only (e.g. "Prof Chen")
+- kind: "semantic" | "ranking" | "lookup" | "disambig" | "off_topic"
+  - semantic: teaching style, personality, clarity, helpfulness, course quality/experience, attendance policy, what a course is like
+  - ranking: top/best/worst/highest/lowest rated, easiest/hardest marker, who to avoid
+  - lookup: ONLY when asking WHO TEACHES a specific course code (e.g. "who teaches COMPSCI 2XC3?")
+  - disambig: professor referred to by a common last name only with multiple possible matches
+  - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, unrelated topics)
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name if a specific professor is mentioned, else null
 - course_code: normalized course code if mentioned (e.g. "COMPSCI 2XC3"), else null
 - semantic_query: rephrase for embedding search, expand abbreviations
+- rank_by: "rating" | "difficulty" — use "difficulty" for easiest/hardest marker questions, else "rating"
+- rank_direction: "top" | "bottom" — use "bottom" for avoid/worst/lowest/hardest, else "top"
 
-Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor"}"""
+Example: {"kind":"semantic","department":"computer science","prof_last_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null}"""
 
 ANSWER_SYSTEM = """\
 You answer questions about McMaster University professors using student review data.
@@ -52,17 +58,22 @@ class QueryRequest(BaseModel):
 @router.post("/query")
 async def query(req: QueryRequest):
     intent = _extract_intent(req.query)
-    kind = intent.get("kind", "semantic")
+    kind = intent.get("kind") or "semantic"
+
+    if kind == "off_topic":
+        return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
     if kind == "ranking":
         return _handle_ranking(intent)
 
     if kind == "lookup" and intent.get("course_code"):
-        return _handle_lookup(req.query, intent["course_code"])
+        return _handle_lookup(req.query, _resolve_course_code(intent["course_code"]))
 
     last_name = (intent.get("prof_last_name") or "").strip().lower()
     if last_name:
         matches = _professors[_professors["last_name"].str.lower() == last_name]
+        if len(matches) == 1:
+            return _handle_single_prof(req.query, intent, matches.iloc[0])
         if len(matches) > 2:
             return _disambig_response(last_name, matches)
 
@@ -76,15 +87,33 @@ def _extract_intent(query: str) -> dict:
         system=INTENT_SYSTEM,
         messages=[{"role": "user", "content": query}],
     )
+    text = msg.content[0].text.strip()
+    m = re.search(r'\{.*\}', text, re.DOTALL)
+    if m:
+        text = m.group(0)
     try:
-        return json.loads(msg.content[0].text)
+        return json.loads(text)
     except Exception:
         return {"kind": "semantic", "semantic_query": query}
+
+
+def _resolve_course_code(code: str) -> str:
+    if code in _course_codes:
+        return code
+    normalized = code.upper().replace(" ", "")
+    matches = [c for c in _course_codes if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
+    if len(matches) == 1:
+        return matches[0]
+    return code
 
 
 def _handle_semantic(query: str, intent: dict) -> dict:
     search_q = intent.get("semantic_query") or query
     dept = (intent.get("department") or "").strip().lower()
+    course_code = (intent.get("course_code") or "").strip()
+
+    if course_code:
+        return _handle_course_query(query, search_q, _resolve_course_code(course_code))
 
     where = {"aspect": "teaching"}
     if dept:
@@ -100,9 +129,25 @@ def _handle_semantic(query: str, intent: dict) -> dict:
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
     answer = _synthesize(query, context)
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
-    profs = _unique_profs(docs, limit=3)
-    return {"kind": "semantic", "answer": answer, "professors": profs}
+
+def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
+    docs = _db.similarity_search(
+        search_q, k=6,
+        filter={"$and": [{"aspect": {"$eq": "course_info"}}, {"course_code": {"$eq": course_code}}]},
+    )
+    if not docs:
+        docs = _db.similarity_search(
+            search_q, k=6,
+            filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": course_code}}]},
+        )
+    if not docs:
+        return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
+
+    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    answer = _synthesize(query, context)
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
 
 def _handle_lookup(query: str, course_code: str) -> dict:
@@ -118,12 +163,45 @@ def _handle_lookup(query: str, course_code: str) -> dict:
     return {"kind": "lookup", "answer": answer, "professors": _unique_profs(docs, limit=5)}
 
 
+def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
+    prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
+    docs = _db.similarity_search(
+        query, k=6,
+        filter={"name": {"$eq": prof_name}},
+    )
+    if not docs:
+        return {"kind": "semantic", "answer": f"No review data found for {prof_name}.", "professors": []}
+
+    context = "\n\n---\n\n".join(d.page_content for d in docs[:4])
+    answer = _synthesize(query, context)
+    return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=1)}
+
+
 def _handle_ranking(intent: dict) -> dict:
     dept = (intent.get("department") or "").strip().lower()
+    rank_by = intent.get("rank_by") or "rating"
+    rank_direction = intent.get("rank_direction") or "top"
+    ascending = rank_direction == "bottom"
+
     df = _professors.copy()
     if dept:
         df = df[df["department"].str.lower().str.contains(dept, na=False)]
-    df = df[df["rmp_num_ratings"] >= 20].sort_values("rmp_avg_rating", ascending=False).head(5)
+    df = df[df["rmp_num_ratings"] >= 20]
+
+    scope = f" in {dept}" if dept else ""
+
+    if rank_by == "difficulty":
+        diff_ascending = rank_direction != "bottom"
+        df = df.sort_values("rmp_avg_difficulty", ascending=diff_ascending).head(5)
+        label = "Easiest" if diff_ascending else "Hardest"
+        answer = f"{label} markers{scope} (by difficulty rating):"
+    else:
+        df = df.sort_values("rmp_avg_rating", ascending=ascending).head(5)
+        if ascending:
+            answer = f"Lowest-rated professors{scope} (with at least 20 reviews):"
+        else:
+            answer = f"Top-rated professors{scope} with at least 20 reviews:"
+
     profs = [
         {
             "name": f"{r['first_name']} {r['last_name']}",
@@ -133,12 +211,7 @@ def _handle_ranking(intent: dict) -> dict:
         }
         for _, r in df.iterrows()
     ]
-    scope = f" in {dept}" if dept else ""
-    return {
-        "kind": "ranking",
-        "answer": f"Top-rated professors{scope} with at least 20 reviews:",
-        "professors": profs,
-    }
+    return {"kind": "ranking", "answer": answer, "professors": profs}
 
 
 def _disambig_response(last_name: str, matches: pd.DataFrame) -> dict:
