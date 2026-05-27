@@ -152,7 +152,8 @@ Fields:
 - rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
 - rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
 - course_level: 1|2|3|4 if a specific year (e.g. "first year", "second year") is mentioned, else null
-- course_prefix: uppercase McMaster course code prefix when the department maps clearly to one (e.g. "SFWRENG" for software engineering, "COMPSCI" for computer science/CS, "MATH" for mathematics, "PHYSICS" for physics, "COMMERCE" for business/commerce), null if unclear or not a course-ranking query
+- course_prefix: uppercase McMaster course code prefix when the department maps clearly to one (e.g. "SFWRENG" for software engineering, "COMPSCI" for computer science/CS, "MATH" for mathematics, "PHYSICS" for physics, "COMMERCE" for business/commerce), null if unclear. Set for both professor and course ranking queries.
+- comparison_profs: when kind is "comparison", list of exactly the names as given (e.g. ["Kahl", "Emil"] or ["Scott", "Maccio"]), else null
 
 Rules:
 - A professor referred to by first name only (e.g. "is Emil a bad prof?") → prof_first_name="Emil", prof_last_name=null
@@ -190,19 +191,22 @@ async def query(req: QueryRequest):
     log.info("query: %s", req.query)
     intent = _extract_intent(req.query)
     kind = intent.get("kind") or "semantic"
-    log.info("intent: kind=%s target=%s dept=%s prof=%s course=%s level=%s",
+    log.info("intent: kind=%s target=%s dept=%s prefix=%s prof=%s course=%s level=%s rank=%s/%s",
              kind,
              intent.get("target"),
              intent.get("department"),
+             intent.get("course_prefix"),
              f"{intent.get('prof_first_name')} {intent.get('prof_last_name')}".strip(),
              intent.get("course_code"),
-             intent.get("course_level"))
+             intent.get("course_level"),
+             intent.get("rank_by"),
+             intent.get("rank_direction"))
 
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
     if kind == "comparison":
-        return {"kind": "semantic", "answer": "I'm bad at doing comparisons of professors, maybe they'll get added later.", "professors": []}
+        return _handle_comparison(req.query, intent)
 
     if kind == "ranking" and not intent.get("course_code"):
         if intent.get("target") == "courses":
@@ -514,6 +518,97 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     # When using a direct course prefix, professors span multiple RMP departments — don't filter sidebar by dept
     sidebar_dept = None if using_prefix else (dept or None)
     return {"kind": "ranking", "answer": answer, "professors": _unique_profs(context_docs, limit=YEAR_COURSE_PROF_LIMIT, dept=sidebar_dept)}
+
+
+def _resolve_prof_name(name: str, course_code: str = None) -> pd.Series | dict:
+    """Returns a professor row or a disambig/error dict.
+    course_code is used to break ties when a name is ambiguous."""
+    name = name.strip()
+    if name.lower() in _prof_by_full_name:
+        return _prof_by_full_name[name.lower()]
+    parts = name.split()
+    last = parts[-1].lower()
+    first = parts[0].lower()
+    last_matches = _professors[_professors["last_name"].str.lower() == last]
+    first_matches = _professors[_professors["first_name"].str.lower() == first]
+
+    def _narrow_by_course(matches: pd.DataFrame) -> pd.DataFrame:
+        if not course_code or matches.empty:
+            return matches
+        taught = set(_reviews_df[_reviews_df["course_code"] == course_code]["prof_id"].astype(str))
+        narrowed = matches[matches["prof_id"].astype(str).isin(taught)]
+        return narrowed if not narrowed.empty else matches
+
+    if len(last_matches) == 1:
+        return last_matches.iloc[0]
+    if len(first_matches) == 1:
+        return first_matches.iloc[0]
+    # Both ambiguous — try narrowing by course before giving up
+    for candidates, label in [(last_matches, last), (first_matches, first)]:
+        if len(candidates) > 1:
+            narrowed = _narrow_by_course(candidates)
+            if len(narrowed) == 1:
+                return narrowed.iloc[0]
+    if len(last_matches) > 1:
+        return _disambig_response(last, last_matches)
+    if len(first_matches) > 1:
+        return _disambig_response(first, first_matches)
+    return {"kind": "error", "answer": f"No professor found matching '{name}'.", "professors": []}
+
+
+def _handle_comparison(query: str, intent: dict) -> dict:
+    names = intent.get("comparison_profs") or []
+    if len(names) < 2:
+        return {"kind": "semantic", "answer": "I couldn't identify two professors to compare.", "professors": []}
+
+    course_code = (intent.get("course_code") or "").strip() or None
+
+    resolved = []
+    for name in names[:2]:
+        result = _resolve_prof_name(name, course_code=course_code)
+        if isinstance(result, dict):
+            return result
+        resolved.append(result)
+
+    docs = []
+    for prof_row in resolved:
+        prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
+        for aspect in ("teaching", "grading"):
+            docs.extend(_db.similarity_search(
+                query, k=2,
+                filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": aspect}}]},
+            ))
+        docs.extend(_db.similarity_search(
+            query, k=3,
+            filter={"$and": [{"name": {"$eq": prof_name}}, {"aspect": {"$eq": "course"}}]},
+        ))
+
+    if not docs:
+        return {"kind": "semantic", "answer": "No review data found for these professors.", "professors": []}
+
+    name_a = f"{resolved[0]['first_name']} {resolved[0]['last_name']}"
+    name_b = f"{resolved[1]['first_name']} {resolved[1]['last_name']}"
+    hint = (
+        f"Compare {name_a} and {name_b} directly. Cover: teaching clarity, grading/difficulty, "
+        f"student satisfaction, and what type of student each suits. Give a clear recommendation."
+    )
+    context = "\n\n---\n\n".join(d.page_content for d in docs)
+    answer = _synthesize(query, context, docs, hint=hint)
+    profs = [
+        {
+            "name": name_a,
+            "department": str(resolved[0].get("department") or ""),
+            "rmp_rating": round(float(resolved[0]["rmp_avg_rating"]), 1),
+            "rmp_num_ratings": int(resolved[0]["rmp_num_ratings"]),
+        },
+        {
+            "name": name_b,
+            "department": str(resolved[1].get("department") or ""),
+            "rmp_rating": round(float(resolved[1]["rmp_avg_rating"]), 1),
+            "rmp_num_ratings": int(resolved[1]["rmp_num_ratings"]),
+        },
+    ]
+    return {"kind": "comparison", "answer": answer, "professors": profs}
 
 
 def _handle_ranking(query: str, intent: dict) -> dict:
