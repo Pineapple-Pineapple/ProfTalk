@@ -605,9 +605,30 @@ def _handle_comparison(query: str, intent: dict) -> dict:
 
     name_a = f"{resolved[0]['first_name']} {resolved[0]['last_name']}"
     name_b = f"{resolved[1]['first_name']} {resolved[1]['last_name']}"
+
+    # Determine which professors actually teach the mentioned course so the LLM
+    # doesn't recommend someone for a course they don't teach.
+    course_note = ""
+    if course_code:
+        taught_pids = set(
+            _reviews_df[_reviews_df["course_code"] == course_code]["prof_id"].astype(str)
+        )
+        doesnt_teach = [
+            f"{r['first_name']} {r['last_name']}"
+            for r in resolved
+            if str(r["prof_id"]) not in taught_pids
+        ]
+        if doesnt_teach:
+            course_note = (
+                f" IMPORTANT: {' and '.join(doesnt_teach)} does NOT have student reviews for "
+                f"{course_code} and likely does not teach it. Do not recommend them for {course_code} "
+                f"specifically — instead note which courses they do teach that cover similar material."
+            )
+
     hint = (
         f"Compare {name_a} and {name_b} directly. Cover: teaching clarity, grading/difficulty, "
         f"student satisfaction, and what type of student each suits. Give a clear recommendation."
+        + course_note
     )
     context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs, hint=hint)
