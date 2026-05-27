@@ -537,7 +537,19 @@ def _resolve_prof_name(name: str, course_code: str = None) -> pd.Series | dict:
             return matches
         taught = set(_reviews_df[_reviews_df["course_code"] == course_code]["prof_id"].astype(str))
         narrowed = matches[matches["prof_id"].astype(str).isin(taught)]
-        return narrowed if not narrowed.empty else matches
+        if not narrowed.empty:
+            return narrowed
+        # Fall back to prefix (e.g. "COMPSCI" from "COMPSCI 2LC3") so that "sam" still
+        # resolves to Sam Scott even when he doesn't teach the exact course being compared.
+        prefix = course_code.split()[0] if " " in course_code else ""
+        if prefix:
+            prefix_taught = set(
+                _reviews_df[_reviews_df["_prefix"] == prefix]["prof_id"].astype(str)
+            )
+            narrowed_prefix = matches[matches["prof_id"].astype(str).isin(prefix_taught)]
+            if not narrowed_prefix.empty:
+                return narrowed_prefix
+        return matches
 
     if len(last_matches) == 1:
         return last_matches.iloc[0]
@@ -561,7 +573,12 @@ def _handle_comparison(query: str, intent: dict) -> dict:
     if len(names) < 2:
         return {"kind": "semantic", "answer": "I couldn't identify two professors to compare.", "professors": []}
 
-    course_code = (intent.get("course_code") or "").strip() or None
+    raw_code = (intent.get("course_code") or "").strip()
+    if raw_code:
+        expanded = _expand_partial_code(raw_code)
+        course_code = expanded[0] if expanded else raw_code
+    else:
+        course_code = None
 
     resolved = []
     for name in names[:2]:
