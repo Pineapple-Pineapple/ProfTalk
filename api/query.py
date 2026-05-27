@@ -23,6 +23,7 @@ INTENT_MODEL = _settings.get("intent_model", "claude-haiku-4-5-20251001")
 SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
 RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
 MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
+MIN_COURSE_REVIEWS = int(_settings.get("min_course_reviews", 5))
 RETRIEVAL_K = int(_settings.get("retrieval_k", 20))
 RERANK_TOP_N = int(_settings.get("rerank_top_n", 5))
 RANKING_TOP_N = int(_settings.get("ranking_top_n", 5))
@@ -75,6 +76,7 @@ Fields:
   - disambig: professor referred to by last name only with no first name given
   - comparison: asking which of two or more named professors is better, worse, or how they differ
   - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, other universities, etc.) — questions about McMaster course tools or systems (e.g. CalcCheck) are semantic, not off_topic
+- target: "courses" | "professors" — "courses" when the question is about courses or classes (e.g. "hardest courses", "easiest classes"), "professors" when about people (e.g. "worst professor", "best marker")
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name of a mentioned professor (only if it is clearly the last name), else null
 - prof_first_name: first name if a professor is referred to by first name only OR as part of a full name, else null
@@ -94,8 +96,10 @@ Rules:
 - "easiest marker" → rank_by="difficulty", rank_direction="top"
 - "hardest marker" or "who to avoid" → rank_by="difficulty"/"rating", rank_direction="bottom"
 - "most reviews" / "most reviewed" → rank_by="count", rank_direction="top"
+- "hardest/easiest courses/classes" → target="courses"; "worst/best professor/marker" → target="professors"
 Examples:
-{"kind":"semantic","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"explains concepts clearly patient approachable computer science professor","rank_by":null,"rank_direction":null,"course_level":null}
+{"kind":"ranking","target":"courses","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"hardest difficult computer science courses","rank_by":"difficulty","rank_direction":"bottom","course_level":null}
+{"kind":"ranking","target":"professors","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"worst lowest rated computer science professor","rank_by":"rating","rank_direction":"bottom","course_level":null}
 {"kind":"semantic","department":"business","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"easiest first year business course low difficulty","rank_by":null,"rank_direction":null,"course_level":1}"""
 
 ANSWER_SYSTEM = f"""\
@@ -118,8 +122,9 @@ async def query(req: QueryRequest):
     log.info("query: %s", req.query)
     intent = _extract_intent(req.query)
     kind = intent.get("kind") or "semantic"
-    log.info("intent: kind=%s dept=%s prof=%s course=%s level=%s",
+    log.info("intent: kind=%s target=%s dept=%s prof=%s course=%s level=%s",
              kind,
+             intent.get("target"),
              intent.get("department"),
              f"{intent.get('prof_first_name')} {intent.get('prof_last_name')}".strip(),
              intent.get("course_code"),
@@ -132,6 +137,8 @@ async def query(req: QueryRequest):
         return {"kind": "semantic", "answer": "I'm bad at doing comparisons of professors, maybe they'll get added later.", "professors": []}
 
     if kind == "ranking" and not intent.get("course_code"):
+        if intent.get("target") == "courses":
+            return _handle_course_ranking(req.query, intent)
         return _handle_ranking(req.query, intent)
 
     if kind == "lookup" and intent.get("course_code"):
@@ -336,6 +343,62 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     context = "\n\n---\n\n".join(d.page_content for d in docs)
     answer = _synthesize(query, context, docs)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=SINGLE_PROF_LIMIT)}
+
+
+def _handle_course_ranking(query: str, intent: dict) -> dict:
+    dept = (intent.get("department") or "").strip().lower()
+    rank_direction = intent.get("rank_direction") or "bottom"
+    course_level = intent.get("course_level")
+
+    prof_df = _professors.copy()
+    if dept:
+        prof_df = prof_df[prof_df["department"].str.lower().str.contains(dept, na=False)]
+
+    merged = _reviews_df.merge(prof_df[["prof_id"]], on="prof_id", how="inner")
+    if course_level:
+        merged = merged[merged["_level"] == float(course_level)]
+    merged = merged[merged["difficulty_rating"].notna()]
+
+    course_stats = (
+        merged.groupby("course_code")
+        .agg(avg_difficulty=("difficulty_rating", "mean"), num_reviews=("review_id", "count"))
+        .reset_index()
+    )
+    course_stats = course_stats[course_stats["num_reviews"] >= MIN_COURSE_REVIEWS]
+
+    if course_stats.empty:
+        scope = f" in {dept}" if dept else ""
+        return {"kind": "semantic", "answer": f"No course data found{scope}.", "professors": []}
+
+    descending = rank_direction == "bottom"
+    ranked_codes = (
+        course_stats.sort_values("avg_difficulty", ascending=not descending)
+        .head(RANKING_TOP_N)["course_code"]
+        .tolist()
+    )
+
+    context_docs: list = []
+    for code in ranked_codes:
+        context_docs.extend(_db.similarity_search(
+            query, k=1,
+            filter={"$and": [{"aspect": {"$eq": "course_info"}}, {"course_code": {"$eq": code}}]},
+        ))
+        context_docs.extend(_db.similarity_search(
+            query, k=COURSE_QUERY_K,
+            filter={"$and": [{"aspect": {"$eq": "course"}}, {"course_code": {"$eq": code}}]},
+        ))
+
+    if not context_docs:
+        return {"kind": "semantic", "answer": "No course data found.", "professors": []}
+
+    label = "hardest" if descending else "easiest"
+    hint = (
+        f"Lead with the course code and title. Explain why each course is {label} based on the reviews. "
+        "Mention which professor(s) teach it as supporting context, not the focus."
+    )
+    context = "\n\n---\n\n".join(d.page_content for d in context_docs)
+    answer = _synthesize(query, context, context_docs, hint=hint)
+    return {"kind": "ranking", "answer": answer, "professors": _unique_profs(context_docs, limit=YEAR_COURSE_PROF_LIMIT)}
 
 
 def _handle_ranking(query: str, intent: dict) -> dict:
