@@ -7,7 +7,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': 'http://localhost:8000',
+      '/projects/proftalk/api': {
+        target: 'http://localhost:8000',
+        rewrite: (path) => path.replace(/^\/projects\/proftalk/, ''),
+      },
     },
   },
 })
