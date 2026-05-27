@@ -1,5 +1,6 @@
 import datetime
 import json
+import logging
 import pathlib
 import re
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel
 from sentence_transformers import CrossEncoder
 
 router = APIRouter()
+log = logging.getLogger("proftalk")
 
 _settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
 ARTIFACTS_DIR = pathlib.Path(_settings["artifacts_dir"])
@@ -113,8 +115,15 @@ class QueryRequest(BaseModel):
 
 @router.post("/query")
 async def query(req: QueryRequest):
+    log.info("query: %s", req.query)
     intent = _extract_intent(req.query)
     kind = intent.get("kind") or "semantic"
+    log.info("intent: kind=%s dept=%s prof=%s course=%s level=%s",
+             kind,
+             intent.get("department"),
+             f"{intent.get('prof_first_name')} {intent.get('prof_last_name')}".strip(),
+             intent.get("course_code"),
+             intent.get("course_level"))
 
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
