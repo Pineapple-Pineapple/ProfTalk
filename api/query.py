@@ -24,6 +24,7 @@ SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
 RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
 MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
 MIN_COURSE_REVIEWS = int(_settings.get("min_course_reviews", 5))
+RECENCY_YEARS = int(_settings.get("recency_years", 5))
 DEPT_PREFIX_THRESHOLD = float(_settings.get("dept_prefix_threshold", 0.75))
 COURSE_RANK_MIN_RETAKE = int(_settings.get("course_rank_min_retake", 3))
 COURSE_RANK_DIFFICULTY_W = float(_settings.get("course_rank_difficulty_w", 0.5))
@@ -61,6 +62,32 @@ if _excluded_prof_ids:
         _existing = _chroma_col.get(where={"prof_id": {"$eq": _pid}}, include=[])
         if _existing["ids"]:
             _chroma_col.delete(ids=_existing["ids"])
+
+def _merge_duplicate_profs(df: pd.DataFrame) -> pd.DataFrame:
+    """Merge rows where two RMP profiles share the same full name (cross-dept duplicates).
+    Keeps the dominant profile's prof_id/department; combines num_ratings and
+    weighted-averages all score columns."""
+    _WEIGHTED = ["rmp_avg_rating", "rmp_avg_difficulty", "rmp_pct_would_take_again",
+                 "avg_clarity", "avg_helpfulness"]
+    df = df.copy()
+    df["_full"] = df["first_name"] + " " + df["last_name"]
+    singles = df[~df.duplicated("_full", keep=False)].drop(columns=["_full"])
+    dupes = df[df.duplicated("_full", keep=False)]
+    merged = []
+    for _, group in dupes.groupby("_full"):
+        dom = group.loc[group["rmp_num_ratings"].idxmax()].copy()
+        total = group["rmp_num_ratings"].sum()
+        dom["rmp_num_ratings"] = total
+        if total > 0:
+            for col in _WEIGHTED:
+                if col in group.columns:
+                    dom[col] = (group[col] * group["rmp_num_ratings"]).sum() / total
+        merged.append(dom)
+    if not merged:
+        return singles
+    return pd.concat([singles, pd.DataFrame(merged)], ignore_index=True).drop(columns=["_full"], errors="ignore")
+
+_professors = _merge_duplicate_profs(_professors)
 _courses = pd.read_csv(ARTIFACTS_DIR / "courses.csv")
 _course_codes: set[str] = set(_courses["course_code"].dropna())
 _prof_by_full_name: dict[str, pd.Series] = {
@@ -78,6 +105,18 @@ _prof_level_map: dict[str, dict[int, int]] = {}
 for _, _r in _reviews_df[_reviews_df["_level"].notna()].iterrows():
     _prof_level_map.setdefault(str(_r["prof_id"]), {})[int(_r["_level"])] = \
         _prof_level_map.get(str(_r["prof_id"]), {}).get(int(_r["_level"]), 0) + 1
+
+# prof_ids with at least one review within RECENCY_YEARS for a currently-live course
+_reviews_df["_date"] = pd.to_datetime(
+    _reviews_df["date"].str.replace(" UTC", "", regex=False), errors="coerce", utc=True
+)
+_cutoff = pd.Timestamp.now(tz="UTC") - pd.DateOffset(years=RECENCY_YEARS)
+_recent_prof_ids: set[str] = set(
+    _reviews_df[
+        (_reviews_df["_date"] >= _cutoff) &
+        (_reviews_df["course_code"].isin(_course_codes))
+    ]["prof_id"].astype(str).unique()
+)
 
 # dept (lowercase) -> set of course code prefixes owned by that dept (>50% of reviews)
 def _build_dept_prefix_map() -> dict[str, set[str]]:
@@ -378,12 +417,20 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     dept = (intent.get("department") or "").strip().lower()
     rank_direction = intent.get("rank_direction") or "bottom"
     course_level = intent.get("course_level")
+    course_prefix = (intent.get("course_prefix") or "").strip().upper()
+    using_prefix = bool(course_prefix)
 
-    prof_df = _professors.copy()
-    if dept:
-        prof_df = prof_df[prof_df["department"].str.lower().str.contains(dept, na=False)]
+    if course_prefix:
+        # Filter by course prefix directly — professor department is irrelevant.
+        # This includes cross-dept professors (e.g. a SE prof teaching a COMPSCI course).
+        merged = _reviews_df.copy()
+    else:
+        prof_df = _professors.copy()
+        if dept:
+            prof_df = prof_df[prof_df["department"].str.lower().str.contains(dept, na=False)]
+        merged = _reviews_df.merge(prof_df[["prof_id"]], on="prof_id", how="inner")
 
-    merged = _reviews_df.merge(prof_df[["prof_id"]], on="prof_id", how="inner")
+    merged = merged[merged["_date"] >= _cutoff]
     if course_level:
         merged = merged[merged["_level"] == float(course_level)]
 
@@ -405,9 +452,7 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     )
     course_stats = course_stats[course_stats["num_reviews"] >= MIN_COURSE_REVIEWS]
     course_stats = course_stats[course_stats["avg_difficulty"].notna()]
-
-    course_prefix = (intent.get("course_prefix") or "").strip().upper()
-    using_prefix = bool(course_prefix)
+    course_stats = course_stats[course_stats["course_code"].isin(_course_codes)]
 
     if course_prefix:
         course_stats = course_stats[
@@ -478,9 +523,24 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     ascending = rank_direction == "bottom"
     course_level = intent.get("course_level")
 
+    course_prefix = (intent.get("course_prefix") or "").strip().upper()
+
     df = _professors.copy()
-    if dept:
-        df = df[df["department"].str.lower().str.contains(dept, na=False)]
+    if course_prefix:
+        # Use course activity to define "CS prof", not RMP department label.
+        # Includes cross-dept professors who predominantly teach that prefix.
+        prefix_prof_ids = set(
+            _reviews_df[
+                (_reviews_df["_date"] >= _cutoff) &
+                (_reviews_df["course_code"].str.split().str[0] == course_prefix) &
+                (_reviews_df["course_code"].isin(_course_codes))
+            ]["prof_id"].astype(str).unique()
+        )
+        df = df[df["prof_id"].astype(str).isin(prefix_prof_ids)]
+    else:
+        df = df[df["prof_id"].astype(str).isin(_recent_prof_ids)]
+        if dept:
+            df = df[df["department"].str.lower().str.contains(dept, na=False)]
 
     if course_level:
         level = int(course_level)
@@ -534,6 +594,7 @@ def _handle_ranking(query: str, intent: dict) -> dict:
             docs.extend(
                 cd for cd in course_d
                 if cd.metadata.get("course_code", "").split()[-1][:1] == level_str
+                and cd.metadata.get("course_code") in _course_codes
             )
 
     if docs:

@@ -124,13 +124,20 @@ def _build_prof_course_docs(
         if len(group) < MIN_COURSE_REVIEWS:
             continue
 
-        course_info = ""
+        retired = course_code not in courses.index
+        course_info = "\n[RETIRED COURSE — no longer offered at McMaster]" if retired else ""
         if course_code in courses.index:
             c = courses.loc[course_code]
+            antireqs = "; ".join(filter(None, [
+                str(c.get("antirequisites") or ""),
+                (f"{c['antirequisites_dead']} (retired)" if pd.notna(c.get("antirequisites_dead")) else ""),
+            ])) or "None"
             course_info = (
                 f"\nCourse: {c['title']}"
                 f"\nDescription: {c['description']}"
                 f"\nPrerequisites: {c.get('prerequisites') or 'None'}"
+                + (f"\nRetired prerequisites: {c['prerequisites_dead']}" if pd.notna(c.get("prerequisites_dead")) else "")
+                + f"\nAntirequisites: {antireqs}"
             )
 
         reviews_text = _format_reviews(_balanced_sample(group, PROF_COURSE_SAMPLE_N, "helpfulness_rating"))
@@ -171,11 +178,18 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame) -> list[Doc
 
         reviews_text = _format_reviews(_balanced_sample(group, COURSE_INFO_SAMPLE_N, "helpfulness_rating"))
 
+        antireqs = "; ".join(filter(None, [
+            str(c.get("antirequisites") or ""),
+            (f"{c['antirequisites_dead']} (retired)" if pd.notna(c.get("antirequisites_dead")) else ""),
+        ])) or "None"
+
         docs.append(Document(
             page_content=(
                 f"Course: {c['title']} ({course_code})\n"
                 f"Description: {c['description']}\n"
-                f"Prerequisites: {c.get('prerequisites') or 'None'}\n\n"
+                f"Prerequisites: {c.get('prerequisites') or 'None'}\n"
+                + (f"Retired prerequisites: {c['prerequisites_dead']}\n" if pd.notna(c.get("prerequisites_dead")) else "")
+                + f"Antirequisites: {antireqs}\n\n"
                 f"What students say about this course:\n"
                 + reviews_text
             ),

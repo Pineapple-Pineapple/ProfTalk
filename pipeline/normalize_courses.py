@@ -105,12 +105,20 @@ def _parse_course_page(code: str, title: str | None, html: str, canonical_set: s
     def linked_in(start: int, end: int) -> list[str]:
         return list(dict.fromkeys(c for c, pos in linked_with_pos if start <= pos < end))
 
+    parent_prefix = code.split()[0] if " " in code else ""
+
     def dead_in(text_slice: str, linked: list[str]) -> list[str]:
         found = []
         for m in _DEAD_CODE_RE.finditer(text_slice):
             candidate = f"{m.group(1)} {m.group(2)}"
             if candidate not in linked and candidate not in canonical_set:
                 found.append(candidate)
+        # Bare codes like "2MJ3" with no department prefix — expand using parent course prefix
+        if parent_prefix:
+            for m in re.finditer(r"\b(\d[A-Z0-9]{2,4})\b", text_slice):
+                candidate = f"{parent_prefix} {m.group(1)}"
+                if candidate not in linked and candidate not in canonical_set and candidate not in found:
+                    found.append(candidate)
         return list(dict.fromkeys(found))
 
     prereqs_linked, prereqs_dead = [], []
@@ -174,10 +182,10 @@ def fetch_course_details(
     return details
 
 
-def build_index(courses: list[str]) -> dict:
+def build_index(courses: list[str], dead_courses: list[str] | None = None) -> dict:
     exact: dict[str, str] = {}
     by_code: dict[str, list[str]] = {}
-    for c in courses:
+    for c in list(courses) + list(dead_courses or []):
         parts = c.split(" ", 1)
         if len(parts) != 2:
             continue

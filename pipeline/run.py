@@ -65,14 +65,23 @@ def cmd_normalize():
 
     details_path = OUTPUT_DIR / "courses.json"
     if details_path.exists():
-        courses = sorted(json.loads(details_path.read_text()).keys())
+        details = json.loads(details_path.read_text())
+        courses = sorted(details.keys())
         print(f"Using cached course details ({len(courses)} courses)")
     else:
         courses, course_meta = scrape_canonical_courses(OUTPUT_DIR)
         canonical_set = set(courses)
-        fetch_course_details(course_meta, canonical_set, OUTPUT_DIR)
+        details = fetch_course_details(course_meta, canonical_set, OUTPUT_DIR)
 
-    index = build_index(courses)
+    dead_courses: list[str] = sorted({
+        code
+        for d in details.values()
+        for field in ("prerequisites_dead", "antirequisites_dead")
+        for code in d.get(field, [])
+    })
+    print(f"Found {len(dead_courses)} dead course codes for index")
+
+    index = build_index(courses, dead_courses)
     normalize_all_reviews(reviews, index, ARTIFACTS_DIR)
 
 
