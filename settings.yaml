@@ -3,6 +3,10 @@ artifacts_dir: data/artifacts
 vector_db_dir: data/vector_db
 school_id: U2Nob29sLTE0NDA=
 
+# Professor IDs to exclude from all results (not McMaster faculty, TAs, etc.)
+excluded_prof_ids:
+  - VGVhY2hlci0yMjE1MTAz  # Hussam Fetyan
+
 intent_model: claude-haiku-4-5-20251001
 synthesis_model: claude-haiku-4-5-20251001
 embedding_model: sentence-transformers/all-mpnet-base-v2
@@ -11,6 +15,11 @@ reranker_model: cross-encoder/ms-marco-MiniLM-L-6-v2
 ranking_min_reviews: 15
 min_level_reviews: 3
 min_course_reviews: 2
+dept_prefix_threshold: 0.75
+course_rank_min_retake: 3
+course_rank_difficulty_w: 0.5
+course_rank_clarity_w: 0.25
+course_rank_regret_w: 0.25
 recency_years: 5
 
 retrieval_k: 30

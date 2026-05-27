@@ -24,6 +24,11 @@ SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
 RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
 MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
 MIN_COURSE_REVIEWS = int(_settings.get("min_course_reviews", 5))
+DEPT_PREFIX_THRESHOLD = float(_settings.get("dept_prefix_threshold", 0.75))
+COURSE_RANK_MIN_RETAKE = int(_settings.get("course_rank_min_retake", 3))
+COURSE_RANK_DIFFICULTY_W = float(_settings.get("course_rank_difficulty_w", 0.5))
+COURSE_RANK_CLARITY_W = float(_settings.get("course_rank_clarity_w", 0.25))
+COURSE_RANK_REGRET_W = float(_settings.get("course_rank_regret_w", 0.25))
 RETRIEVAL_K = int(_settings.get("retrieval_k", 20))
 RERANK_TOP_N = int(_settings.get("rerank_top_n", 5))
 RANKING_TOP_N = int(_settings.get("ranking_top_n", 5))
@@ -48,6 +53,14 @@ _embeddings = HuggingFaceEmbeddings(
 )
 _db = Chroma(persist_directory=str(VECTOR_DB_DIR), embedding_function=_embeddings)
 _professors = pd.read_csv(ARTIFACTS_DIR / "professors.csv")
+_excluded_prof_ids: set[str] = set(_settings.get("excluded_prof_ids") or [])
+if _excluded_prof_ids:
+    _professors = _professors[~_professors["prof_id"].isin(_excluded_prof_ids)]
+    _chroma_col = _db._collection
+    for _pid in _excluded_prof_ids:
+        _existing = _chroma_col.get(where={"prof_id": {"$eq": _pid}}, include=[])
+        if _existing["ids"]:
+            _chroma_col.delete(ids=_existing["ids"])
 _courses = pd.read_csv(ARTIFACTS_DIR / "courses.csv")
 _course_codes: set[str] = set(_courses["course_code"].dropna())
 _prof_by_full_name: dict[str, pd.Series] = {
@@ -60,10 +73,25 @@ _reranker = CrossEncoder(_settings.get("reranker_model", "cross-encoder/ms-marco
 # prof_id -> {course_level -> review_count}, e.g. {"abc": {1: 12, 2: 5}}
 _reviews_df = pd.read_csv(ARTIFACTS_DIR / "reviews.csv")
 _reviews_df["_level"] = _reviews_df["course_code"].str.extract(r'\s(\d)', expand=False).astype(float)
+_reviews_df["_prefix"] = _reviews_df["course_code"].str.split().str[0]
 _prof_level_map: dict[str, dict[int, int]] = {}
 for _, _r in _reviews_df[_reviews_df["_level"].notna()].iterrows():
     _prof_level_map.setdefault(str(_r["prof_id"]), {})[int(_r["_level"])] = \
         _prof_level_map.get(str(_r["prof_id"]), {}).get(int(_r["_level"]), 0) + 1
+
+# dept (lowercase) -> set of course code prefixes owned by that dept (>50% of reviews)
+def _build_dept_prefix_map() -> dict[str, set[str]]:
+    _merged = _reviews_df.merge(_professors[["prof_id", "department"]], on="prof_id", how="inner")
+    _merged["_dept_lower"] = _merged["department"].str.lower()
+    total_by_prefix = _merged.groupby("_prefix").size()
+    dept_prefix = _merged.groupby(["_dept_lower", "_prefix"]).size()
+    result: dict[str, set[str]] = {}
+    for (dept, prefix), count in dept_prefix.items():
+        if count / total_by_prefix[prefix] > DEPT_PREFIX_THRESHOLD:
+            result.setdefault(dept, set()).add(prefix)
+    return result
+
+_dept_prefix_map: dict[str, set[str]] = _build_dept_prefix_map()
 
 INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
@@ -85,6 +113,7 @@ Fields:
 - rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
 - rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
 - course_level: 1|2|3|4 if a specific year (e.g. "first year", "second year") is mentioned, else null
+- course_prefix: uppercase McMaster course code prefix when the department maps clearly to one (e.g. "SFWRENG" for software engineering, "COMPSCI" for computer science/CS, "MATH" for mathematics, "PHYSICS" for physics, "COMMERCE" for business/commerce), null if unclear or not a course-ranking query
 
 Rules:
 - A professor referred to by first name only (e.g. "is Emil a bad prof?") → prof_first_name="Emil", prof_last_name=null
@@ -357,22 +386,61 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     merged = _reviews_df.merge(prof_df[["prof_id"]], on="prof_id", how="inner")
     if course_level:
         merged = merged[merged["_level"] == float(course_level)]
-    merged = merged[merged["difficulty_rating"].notna()]
+
+    def _regret(s: pd.Series) -> float:
+        valid = s.dropna()
+        if len(valid) < COURSE_RANK_MIN_RETAKE:
+            return 0.5
+        return float((valid == 0).sum() / len(valid))
 
     course_stats = (
         merged.groupby("course_code")
-        .agg(avg_difficulty=("difficulty_rating", "mean"), num_reviews=("review_id", "count"))
+        .agg(
+            num_reviews=("review_id", "count"),
+            avg_difficulty=("difficulty_rating", "mean"),
+            avg_clarity=("clarity_rating", "mean"),
+            pct_no_retake=("would_take_again", _regret),
+        )
         .reset_index()
     )
     course_stats = course_stats[course_stats["num_reviews"] >= MIN_COURSE_REVIEWS]
+    course_stats = course_stats[course_stats["avg_difficulty"].notna()]
+
+    course_prefix = (intent.get("course_prefix") or "").strip().upper()
+    using_prefix = bool(course_prefix)
+
+    if course_prefix:
+        course_stats = course_stats[
+            course_stats["course_code"].str.split().str[0] == course_prefix
+        ]
+    elif dept:
+        allowed_prefixes: set[str] = set()
+        for map_dept, prefixes in _dept_prefix_map.items():
+            if dept in map_dept:
+                allowed_prefixes.update(prefixes)
+        if allowed_prefixes:
+            course_stats = course_stats[
+                course_stats["course_code"].str.split().str[0].isin(allowed_prefixes)
+            ]
 
     if course_stats.empty:
-        scope = f" in {dept}" if dept else ""
+        scope = f" in {course_prefix or dept}" if (course_prefix or dept) else ""
         return {"kind": "semantic", "answer": f"No course data found{scope}.", "professors": []}
+
+    # Normalise each dimension 0-1 across the candidate set, then combine
+    def _norm(col: pd.Series) -> pd.Series:
+        mn, mx = col.min(), col.max()
+        return (col - mn) / (mx - mn + 1e-9)
+
+    course_stats["score"] = (
+        _norm(course_stats["avg_difficulty"]) * COURSE_RANK_DIFFICULTY_W
+        + (1 - _norm(course_stats["avg_clarity"])) * COURSE_RANK_CLARITY_W
+        + _norm(course_stats["pct_no_retake"]) * COURSE_RANK_REGRET_W
+    )
 
     descending = rank_direction == "bottom"
     ranked_codes = (
-        course_stats.sort_values("avg_difficulty", ascending=not descending)
+        course_stats.sort_values("score", ascending=not descending)
         .head(RANKING_TOP_N)["course_code"]
         .tolist()
     )
@@ -398,7 +466,9 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     )
     context = "\n\n---\n\n".join(d.page_content for d in context_docs)
     answer = _synthesize(query, context, context_docs, hint=hint)
-    return {"kind": "ranking", "answer": answer, "professors": _unique_profs(context_docs, limit=YEAR_COURSE_PROF_LIMIT)}
+    # When using a direct course prefix, professors span multiple RMP departments — don't filter sidebar by dept
+    sidebar_dept = None if using_prefix else (dept or None)
+    return {"kind": "ranking", "answer": answer, "professors": _unique_profs(context_docs, limit=YEAR_COURSE_PROF_LIMIT, dept=sidebar_dept)}
 
 
 def _handle_ranking(query: str, intent: dict) -> dict:
@@ -543,12 +613,15 @@ def _synthesize(query: str, context: str, docs=None, hint: str = None) -> str:
     return msg.content[0].text
 
 
-def _unique_profs(docs, limit: int) -> list[dict]:
+def _unique_profs(docs, limit: int, dept: str = None) -> list[dict]:
     seen: set[str] = set()
     result = []
     for doc in docs:
         name = doc.metadata.get("name")
         if not name or name in seen:
+            continue
+        doc_dept = (doc.metadata.get("department") or "").lower()
+        if dept and dept not in doc_dept:
             continue
         seen.add(name)
         result.append({
