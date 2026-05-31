@@ -1,4 +1,4 @@
 {
-  "retrieval": { "golden_recall": 0.95, "auto_recall": 0.21, "auto_mrr": 0.097 },
+  "retrieval": { "golden_recall": 0.95, "review_recall": 0.28, "review_mrr": 0.22 },
   "intent": { "kind_accuracy": 0.79, "target_accuracy": 0.90 }
 }

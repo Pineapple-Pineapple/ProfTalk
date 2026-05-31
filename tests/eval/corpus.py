@@ -1,52 +1,35 @@
-"""Build (query, expected_doc_id) pairs from the tail of long documents.
+"""Sample review text embedded in the store and check it retrieves the right professor.
 
-The embedder (all-mpnet-base-v2) truncates at 384 word-pieces (~1200 chars of this
-corpus's content). Review text past that offset is never embedded, so a query built
-from the tail should fail to retrieve its own document while truncation is in effect,
-and succeed once documents fit the embedding budget.
+After the chunking fix every review the store holds is embedded in full (no 384-token
+truncation), so a query built from a review line should retrieve a chunk carrying that
+review's professor. This metric guards that property — it drops if embeddings start
+silently truncating again, or if retrieval regresses.
 """
 import random
 
-# Char offset past which content is reliably in the truncated tail for this corpus.
-DEFAULT_MIN_OFFSET = 1200
-# Only sample documents long enough to actually have a tail.
-DEFAULT_MIN_DOC_CHARS = 2500
+
+def review_lines_from_doc(page_content: str) -> list[str]:
+    """The quoted student-review lines in a document (pure; unit-tested)."""
+    return [ln for ln in page_content.split("\n") if ln.startswith('"') and len(ln) > 40]
 
 
-def tail_review_line(page_content: str, min_char_offset: int) -> str | None:
-    """Return a quoted review line located at/after min_char_offset, else None."""
-    for line in page_content.split("\n"):
-        if line.startswith('"') and len(line) > 30:
-            if page_content.index(line) >= min_char_offset:
-                return line
-    return None
-
-
-def build_tail_pairs(chroma, sample_size: int, seed: int = 0,
-                     min_offset: int = DEFAULT_MIN_OFFSET,
-                     min_doc_chars: int = DEFAULT_MIN_DOC_CHARS) -> list[tuple[str, str]]:
-    """Return [(query_text, expected_doc_id), ...] sampled deterministically."""
-    got = chroma._collection.get(include=["documents"])
-    candidates = [
-        (doc_id, doc)
-        for doc_id, doc in zip(got["ids"], got["documents"])
-        if len(doc) >= min_doc_chars
-    ]
-    candidates.sort(key=lambda x: x[0])  # stable order before seeding
+def sample_review_pairs(chroma, sample_size: int, seed: int = 0) -> list[tuple[str, str]]:
+    """Deterministically sample (review_text, prof_id) from review lines in the store."""
+    got = chroma._collection.get(include=["documents", "metadatas"])
+    pool: list[tuple[str, str]] = []
+    for doc, meta in zip(got["documents"], got["metadatas"]):
+        pid = meta.get("prof_id")
+        if not pid:
+            continue
+        for line in review_lines_from_doc(doc):
+            pool.append((line.strip('"')[:600], str(pid)))
+    pool.sort()  # stable order before seeding
     rng = random.Random(seed)
-    rng.shuffle(candidates)
-
-    pairs: list[tuple[str, str]] = []
-    for doc_id, doc in candidates:
-        line = tail_review_line(doc, min_offset)
-        if line:
-            pairs.append((line.strip('"'), doc_id))
-        if len(pairs) >= sample_size:
-            break
-    return pairs
+    rng.shuffle(pool)
+    return pool[:sample_size]
 
 
-def retrieve_ids(chroma, query: str, k: int) -> list[str]:
-    """Top-k document ids for a query (no metadata filter)."""
+def retrieve_prof_ids(chroma, query: str, k: int) -> list[str]:
+    """prof_ids of the top-k documents for a query (no metadata filter)."""
     docs = chroma.similarity_search(query, k=k)
-    return [d.metadata.get("doc_id") for d in docs]
+    return [str(d.metadata.get("prof_id")) for d in docs]
