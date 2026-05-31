@@ -7,6 +7,7 @@ import re
 import anthropic
 import pandas as pd
 import yaml
+from api import logic
 from fastapi import APIRouter
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -63,29 +64,8 @@ if _excluded_prof_ids:
         if _existing["ids"]:
             _chroma_col.delete(ids=_existing["ids"])
 
-def _merge_duplicate_profs(df: pd.DataFrame) -> pd.DataFrame:
-    """Merge rows where two RMP profiles share the same full name (cross-dept duplicates).
-    Keeps the dominant profile's prof_id/department; combines num_ratings and
-    weighted-averages all score columns."""
-    _WEIGHTED = ["rmp_avg_rating", "rmp_avg_difficulty", "rmp_pct_would_take_again",
-                 "avg_clarity", "avg_helpfulness"]
-    df = df.copy()
-    df["_full"] = df["first_name"] + " " + df["last_name"]
-    singles = df[~df.duplicated("_full", keep=False)].drop(columns=["_full"])
-    dupes = df[df.duplicated("_full", keep=False)]
-    merged = []
-    for _, group in dupes.groupby("_full"):
-        dom = group.loc[group["rmp_num_ratings"].idxmax()].copy()
-        total = group["rmp_num_ratings"].sum()
-        dom["rmp_num_ratings"] = total
-        if total > 0:
-            for col in _WEIGHTED:
-                if col in group.columns:
-                    dom[col] = (group[col] * group["rmp_num_ratings"]).sum() / total
-        merged.append(dom)
-    if not merged:
-        return singles
-    return pd.concat([singles, pd.DataFrame(merged)], ignore_index=True).drop(columns=["_full"], errors="ignore")
+def _merge_duplicate_profs(df):
+    return logic.merge_duplicate_profs(df)
 
 _professors = _merge_duplicate_profs(_professors)
 _courses = pd.read_csv(ARTIFACTS_DIR / "courses.csv")
@@ -119,18 +99,9 @@ _recent_prof_ids: set[str] = set(
 )
 
 # dept (lowercase) -> set of course code prefixes owned by that dept (>50% of reviews)
-def _build_dept_prefix_map() -> dict[str, set[str]]:
-    _merged = _reviews_df.merge(_professors[["prof_id", "department"]], on="prof_id", how="inner")
-    _merged["_dept_lower"] = _merged["department"].str.lower()
-    total_by_prefix = _merged.groupby("_prefix").size()
-    dept_prefix = _merged.groupby(["_dept_lower", "_prefix"]).size()
-    result: dict[str, set[str]] = {}
-    for (dept, prefix), count in dept_prefix.items():
-        if count / total_by_prefix[prefix] > DEPT_PREFIX_THRESHOLD:
-            result.setdefault(dept, set()).add(prefix)
-    return result
-
-_dept_prefix_map: dict[str, set[str]] = _build_dept_prefix_map()
+_dept_prefix_map: dict[str, set[str]] = logic.build_dept_prefix_map(
+    _reviews_df, _professors, DEPT_PREFIX_THRESHOLD
+)
 
 INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
@@ -266,18 +237,8 @@ def _extract_intent(query: str) -> dict:
         return {"kind": "semantic", "semantic_query": query}
 
 
-def _expand_partial_code(code: str) -> list[str]:
-    if code in _course_codes:
-        return [code]
-    normalized = code.upper().replace(" ", "")
-    matches = [c for c in _course_codes if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
-    if not matches:
-        # Haiku may prefix a wrong department — strip it and try just the numeric suffix
-        m = re.search(r'(\d\w+)$', normalized)
-        if m:
-            suffix = m.group(1)
-            matches = [c for c in _course_codes if c.replace(" ", "").endswith(suffix)]
-    return matches
+def _expand_partial_code(code):
+    return logic.expand_partial_code(code, _course_codes)
 
 
 def _handle_semantic(query: str, intent: dict) -> dict:
@@ -438,19 +399,13 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     if course_level:
         merged = merged[merged["_level"] == float(course_level)]
 
-    def _regret(s: pd.Series) -> float:
-        valid = s.dropna()
-        if len(valid) < COURSE_RANK_MIN_RETAKE:
-            return 0.5
-        return float((valid == 0).sum() / len(valid))
-
     course_stats = (
         merged.groupby("course_code")
         .agg(
             num_reviews=("review_id", "count"),
             avg_difficulty=("difficulty_rating", "mean"),
             avg_clarity=("clarity_rating", "mean"),
-            pct_no_retake=("would_take_again", _regret),
+            pct_no_retake=("would_take_again", lambda s: logic.regret(s, COURSE_RANK_MIN_RETAKE)),
         )
         .reset_index()
     )
@@ -477,14 +432,8 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
         return {"kind": "semantic", "answer": f"No course data found{scope}.", "professors": []}
 
     # Normalise each dimension 0-1 across the candidate set, then combine
-    def _norm(col: pd.Series) -> pd.Series:
-        mn, mx = col.min(), col.max()
-        return (col - mn) / (mx - mn + 1e-9)
-
-    course_stats["score"] = (
-        _norm(course_stats["avg_difficulty"]) * COURSE_RANK_DIFFICULTY_W
-        + (1 - _norm(course_stats["avg_clarity"])) * COURSE_RANK_CLARITY_W
-        + _norm(course_stats["pct_no_retake"]) * COURSE_RANK_REGRET_W
+    course_stats["score"] = logic.course_score(
+        course_stats, COURSE_RANK_DIFFICULTY_W, COURSE_RANK_CLARITY_W, COURSE_RANK_REGRET_W
     )
 
     descending = rank_direction == "bottom"
@@ -520,52 +469,11 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     return {"kind": "ranking", "answer": answer, "professors": _unique_profs(context_docs, limit=YEAR_COURSE_PROF_LIMIT, dept=sidebar_dept)}
 
 
-def _resolve_prof_name(name: str, course_code: str = None) -> pd.Series | dict:
-    """Returns a professor row or a disambig/error dict.
-    course_code is used to break ties when a name is ambiguous."""
-    name = name.strip()
-    if name.lower() in _prof_by_full_name:
-        return _prof_by_full_name[name.lower()]
-    parts = name.split()
-    last = parts[-1].lower()
-    first = parts[0].lower()
-    last_matches = _professors[_professors["last_name"].str.lower() == last]
-    first_matches = _professors[_professors["first_name"].str.lower() == first]
-
-    def _narrow_by_course(matches: pd.DataFrame) -> pd.DataFrame:
-        if not course_code or matches.empty:
-            return matches
-        taught = set(_reviews_df[_reviews_df["course_code"] == course_code]["prof_id"].astype(str))
-        narrowed = matches[matches["prof_id"].astype(str).isin(taught)]
-        if not narrowed.empty:
-            return narrowed
-        # Fall back to prefix (e.g. "COMPSCI" from "COMPSCI 2LC3") so that "sam" still
-        # resolves to Sam Scott even when he doesn't teach the exact course being compared.
-        prefix = course_code.split()[0] if " " in course_code else ""
-        if prefix:
-            prefix_taught = set(
-                _reviews_df[_reviews_df["_prefix"] == prefix]["prof_id"].astype(str)
-            )
-            narrowed_prefix = matches[matches["prof_id"].astype(str).isin(prefix_taught)]
-            if not narrowed_prefix.empty:
-                return narrowed_prefix
-        return matches
-
-    if len(last_matches) == 1:
-        return last_matches.iloc[0]
-    if len(first_matches) == 1:
-        return first_matches.iloc[0]
-    # Both ambiguous — try narrowing by course before giving up
-    for candidates, label in [(last_matches, last), (first_matches, first)]:
-        if len(candidates) > 1:
-            narrowed = _narrow_by_course(candidates)
-            if len(narrowed) == 1:
-                return narrowed.iloc[0]
-    if len(last_matches) > 1:
-        return _disambig_response(last, last_matches)
-    if len(first_matches) > 1:
-        return _disambig_response(first, first_matches)
-    return {"kind": "error", "answer": f"No professor found matching '{name}'.", "professors": []}
+def _resolve_prof_name(name, course_code=None):
+    return logic.resolve_prof_name(
+        name, _professors, _prof_by_full_name, _reviews_df,
+        DISAMBIG_MAX_OPTIONS, course_code=course_code,
+    )
 
 
 def _handle_comparison(query: str, intent: dict) -> dict:
@@ -746,21 +654,8 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     return {"kind": "ranking", "answer": answer, "professors": profs}
 
 
-def _disambig_response(last_name: str, matches: pd.DataFrame) -> dict:
-    options = [
-        {
-            "name": f"{r['first_name']} {r['last_name']}",
-            "department": r.get("department") or "",
-            "rmp_rating": round(float(r["rmp_avg_rating"]), 1),
-            "rmp_num_ratings": int(r["rmp_num_ratings"]),
-        }
-        for _, r in matches.head(DISAMBIG_MAX_OPTIONS).iterrows()
-    ]
-    return {
-        "kind": "disambig",
-        "answer": f"Found {len(matches)} professors with the last name {last_name.capitalize()} — which did you mean?",
-        "disambig_options": options,
-    }
+def _disambig_response(last_name, matches):
+    return logic.disambig_response(last_name, matches, DISAMBIG_MAX_OPTIONS)
 
 
 def _rating_header(docs) -> str:
