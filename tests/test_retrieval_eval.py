@@ -27,10 +27,10 @@ def test_golden_recall(chroma):
             results.append(([*found], case["expect_course"]))
         else:
             found = {d.metadata.get("name") for d in docs}
-            # a case may list several acceptable profs; hit if ANY appears
+            # a case may list several acceptable profs; it's a hit if ANY appears
             expected = case["expect_profs"][0]
-            hit_names = [e for e in case["expect_profs"] if e in found]
-            results.append((hit_names or [*found], expected))
+            hit = any(e in found for e in case["expect_profs"])
+            results.append(([expected] if hit else [], expected))
     score = recall_at_k(results)
     print(f"\ngolden recall@k: {score:.3f} (baseline {BASELINES['retrieval']['golden_recall']})")
     assert score >= BASELINES["retrieval"]["golden_recall"]
