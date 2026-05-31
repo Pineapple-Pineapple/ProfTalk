@@ -5,13 +5,13 @@ import pytest
 import yaml
 
 from tests.eval.metrics import recall_at_k, mrr
-from tests.eval.corpus import build_tail_pairs, retrieve_ids
+from tests.eval.corpus import sample_review_pairs, retrieve_prof_ids
 
 pytestmark = pytest.mark.retrieval
 
 BASELINES = json.loads(pathlib.Path("tests/baselines.json").read_text())
-AUTO_SAMPLE_SIZE = 100
-AUTO_K = 8
+REVIEW_SAMPLE_SIZE = 150
+REVIEW_K = 8
 
 
 def _golden_cases():
@@ -36,13 +36,30 @@ def test_golden_recall(chroma):
     assert score >= BASELINES["retrieval"]["golden_recall"]
 
 
-def test_auto_tail_recall_and_mrr(chroma):
-    pairs = build_tail_pairs(chroma, sample_size=AUTO_SAMPLE_SIZE, seed=0)
-    assert len(pairs) >= 50, "not enough long docs sampled — check corpus"
-    results = [(retrieve_ids(chroma, q, AUTO_K), expected) for q, expected in pairs]
+def test_review_findability(chroma):
+    """A review embedded in the store should retrieve a chunk for its own professor.
+    Sharply sensitive to embedding truncation: it was ~0.46 before the chunking fix
+    (most review text never reached the embedder) and jumps once every chunk fits."""
+    pairs = sample_review_pairs(chroma, sample_size=REVIEW_SAMPLE_SIZE, seed=0)
+    assert len(pairs) >= 100, "not enough review lines sampled — check the store"
+    results = [(retrieve_prof_ids(chroma, q, REVIEW_K), pid) for q, pid in pairs]
     r = recall_at_k(results)
     m = mrr(results)
-    print(f"\nauto tail recall@{AUTO_K}: {r:.3f} (baseline {BASELINES['retrieval']['auto_recall']})")
-    print(f"auto tail MRR: {m:.3f} (baseline {BASELINES['retrieval']['auto_mrr']})")
-    assert r >= BASELINES["retrieval"]["auto_recall"]
-    assert m >= BASELINES["retrieval"]["auto_mrr"]
+    print(f"\nreview->prof recall@{REVIEW_K}: {r:.3f} (baseline {BASELINES['retrieval']['review_recall']})")
+    print(f"review->prof MRR: {m:.3f} (baseline {BASELINES['retrieval']['review_mrr']})")
+    assert r >= BASELINES["retrieval"]["review_recall"]
+    assert m >= BASELINES["retrieval"]["review_mrr"]
+
+
+def test_chunks_fit_embedding_budget(chroma, settings):
+    """The core of the chunking fix: stored docs must fit the embedder's 384-token
+    window so nothing is silently dropped before the vector is computed. Pre-fix, 66%
+    of docs blew this budget; post-fix essentially none should."""
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(settings["embedding_model"])
+    docs = chroma._collection.get(include=["documents"])["documents"]
+    sample = docs[:: max(1, len(docs) // 800)]  # ~800 evenly-spaced docs
+    over = sum(len(tok.encode(d, add_special_tokens=False)) > 384 for d in sample)
+    frac = over / len(sample)
+    print(f"\ndocs over 384 tokens: {over}/{len(sample)} ({frac:.1%})")
+    assert frac <= 0.02

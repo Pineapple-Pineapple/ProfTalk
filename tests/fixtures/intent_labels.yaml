@@ -62,3 +62,9 @@
 - query: "easiest first year math classes?"
   kind: ranking
   target: courses
+# regression cases for answer-quality fixes (first-name resolution, bare course codes)
+- query: "how is Wolfram as a professor?"
+  kind: semantic
+- query: "is 1za3 hard?"
+  kind: semantic
+  target: courses

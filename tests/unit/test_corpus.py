@@ -1,19 +1,23 @@
-from tests.eval.corpus import tail_review_line
+from tests.eval.corpus import review_lines_from_doc
 
 DOC = (
     'Professor X — Computer Science — teaching style\n'
     'Tags: tough · funny\n\n'
     'Student reviews:\n'
-    + "\n".join(f'"review number {i} with enough words to be a query"' for i in range(40))
+    + "\n".join(f'"review number {i} with enough words to count as a real review line"'
+                for i in range(5))
 )
 
 
-def test_tail_review_line_comes_from_after_the_offset():
-    line = tail_review_line(DOC, min_char_offset=1200)
-    assert line is not None
-    assert line.startswith('"')
-    assert DOC.index(line) >= 1200
+def test_extracts_only_quoted_review_lines():
+    lines = review_lines_from_doc(DOC)
+    assert len(lines) == 5
+    assert all(ln.startswith('"') for ln in lines)
+    # header / tags lines are excluded
+    assert not any("teaching style" in ln or ln.startswith("Tags") for ln in lines)
 
 
-def test_tail_review_line_none_when_doc_too_short():
-    assert tail_review_line('"only one short review"', min_char_offset=1200) is None
+def test_ignores_short_or_unquoted_lines():
+    doc = 'Course: Something (X 1A03)\n"x"\n"a genuinely long enough quoted review line here"'
+    lines = review_lines_from_doc(doc)
+    assert lines == ['"a genuinely long enough quoted review line here"']
