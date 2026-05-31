@@ -1,0 +1,64 @@
+# query -> expected intent fields. Gated: kind, target. Others reported only.
+- query: "who teaches COMPSCI 2XC3?"
+  kind: lookup
+- query: "who teaches 2SD3?"
+  kind: lookup
+- query: "what is 2LC3 like?"
+  kind: semantic
+- query: "tell me about Janicki"
+  kind: semantic
+- query: "is Karakostas good?"
+  kind: semantic
+- query: "tell me about Emil Sekerinski"
+  kind: semantic
+- query: "is Emil a bad prof?"
+  kind: semantic
+- query: "is prof Chen good?"
+  kind: disambig
+- query: "who explains things clearly in computer science?"
+  kind: semantic
+- query: "who is patient with struggling students in math?"
+  kind: semantic
+- query: "who is good for second year CS?"
+  kind: semantic
+- query: "is attendance mandatory in any CS courses?"
+  kind: semantic
+- query: "what makes calccheck so hard?"
+  kind: semantic
+- query: "why is COMPSCI 2LC3 so bad?"
+  kind: semantic
+- query: "is Kahl good for 2LC3?"
+  kind: semantic
+- query: "what class do people not like Emil for?"
+  kind: semantic
+- query: "what do recent reviews say about Sekerinski?"
+  kind: semantic
+- query: "have opinions of Janicki changed over time?"
+  kind: semantic
+- query: "who has the highest rating in CS?"
+  kind: ranking
+  target: professors
+- query: "who is the easiest marker in CS?"
+  kind: ranking
+  target: professors
+- query: "who has the most reviews in math?"
+  kind: ranking
+  target: professors
+- query: "who should I avoid in engineering?"
+  kind: ranking
+  target: professors
+- query: "who has the worst reviews in computer science?"
+  kind: ranking
+  target: professors
+- query: "who is better, Kahl or Sekerinski?"
+  kind: comparison
+- query: "how do I make cookies?"
+  kind: off_topic
+- query: "who is the best prof at Waterloo?"
+  kind: off_topic
+- query: "what are the hardest courses in computer science?"
+  kind: ranking
+  target: courses
+- query: "easiest first year math classes?"
+  kind: ranking
+  target: courses

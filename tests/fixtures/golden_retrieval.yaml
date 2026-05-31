@@ -1,0 +1,20 @@
+# Golden retrieval set. expect_profs / expect_course must appear in top-k of an
+# unfiltered similarity_search (the recall the embedding layer can win on its own).
+- query: "what is COMPSCI 2LC3 like as a course?"
+  k: 20
+  expect_course: "COMPSCI 2LC3"
+- query: "reviews of Logical Reasoning for Computer Science COMPSCI 2LC3"
+  k: 20
+  expect_course: "COMPSCI 2LC3"
+- query: "what do students say about Emil Sekerinski's teaching?"
+  k: 20
+  expect_profs: ["Emil Sekerinski"]
+- query: "is Wolfram Kahl a good professor"
+  k: 20
+  expect_profs: ["Wolfram Kahl"]
+- query: "what is Ryszard Janicki like to learn from"
+  k: 20
+  expect_profs: ["Ryszard Janicki"]
+- query: "Concurrent Systems COMPSCI 2SD3 difficulty"
+  k: 20
+  expect_course: "COMPSCI 2SD3"
