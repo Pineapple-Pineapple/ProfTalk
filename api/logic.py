@@ -8,6 +8,21 @@ import re
 import pandas as pd
 
 
+_RAW_CODE_RE = re.compile(r'\b([A-Z]{2,9}\s+)?(\d[A-Za-z]{1,3}\d)\b')
+
+
+def raw_course_code(query: str, course_codes: set[str]) -> str:
+    """Pull a course-code token straight from the user's text (e.g. '2lc3', 'COMPSCI 2DM3').
+    The intent model sometimes mangles bare codes (e.g. '1za3' -> 'LIFESCI 1Z03'); the
+    literal input is authoritative. Returns "" unless the token resolves to a real course.
+    An uppercase prefix is only captured when present, so lowercase words aren't grabbed."""
+    m = _RAW_CODE_RE.search(query)
+    if not m:
+        return ""
+    raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
+    return raw if expand_partial_code(raw, course_codes) else ""
+
+
 def expand_partial_code(code: str, course_codes: set[str]) -> list[str]:
     if code in course_codes:
         return [code]

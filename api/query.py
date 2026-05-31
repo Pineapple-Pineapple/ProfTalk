@@ -173,6 +173,11 @@ async def query(req: QueryRequest):
              intent.get("rank_by"),
              intent.get("rank_direction"))
 
+    # A bare/explicit code the user typed beats the model's guess (handles "1za3", "2lc3").
+    raw_code = _raw_course_code(req.query)
+    if raw_code:
+        intent["course_code"] = raw_code
+
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
@@ -193,21 +198,22 @@ async def query(req: QueryRequest):
     if len(full_name_matches) == 1:
         return _handle_single_prof(req.query, intent, full_name_matches[0])
 
+    # Resolve a named professor. The classifier sometimes swaps the slots (e.g. tags the
+    # first name "Wolfram" as a last name), so try each provided token against BOTH the
+    # last-name and first-name columns before falling through to semantic search.
     last_name = (intent.get("prof_last_name") or "").strip().lower()
-    if last_name:
-        matches = _professors[_professors["last_name"].str.lower() == last_name]
-        if len(matches) == 1:
-            return _handle_single_prof(req.query, intent, matches.iloc[0])
-        if len(matches) > 1:
-            return _disambig_response(last_name, matches)
-
     first_name = (intent.get("prof_first_name") or "").strip().lower()
-    if first_name and not last_name:
-        first_matches = _professors[_professors["first_name"].str.lower() == first_name]
+    for token in [t for t in (last_name, first_name) if t]:
+        last_matches = _professors[_professors["last_name"].str.lower() == token]
+        if len(last_matches) == 1:
+            return _handle_single_prof(req.query, intent, last_matches.iloc[0])
+        if len(last_matches) > 1:
+            return _disambig_response(token, last_matches)
+        first_matches = _professors[_professors["first_name"].str.lower() == token]
         if len(first_matches) == 1:
             return _handle_single_prof(req.query, intent, first_matches.iloc[0])
         if len(first_matches) > 1:
-            return _disambig_response(first_name, first_matches)
+            return _disambig_response(token, first_matches)
 
     return _handle_semantic(req.query, intent)
 
@@ -241,6 +247,10 @@ def _expand_partial_code(code):
     return logic.expand_partial_code(code, _course_codes)
 
 
+def _raw_course_code(query):
+    return logic.raw_course_code(query, _course_codes)
+
+
 def _handle_semantic(query: str, intent: dict) -> dict:
     search_q = intent.get("semantic_query") or query
     dept = (intent.get("department") or "").strip().lower()
@@ -255,13 +265,19 @@ def _handle_semantic(query: str, intent: dict) -> dict:
                                          rank_by=intent.get("rank_by"),
                                          rank_direction=intent.get("rank_direction"))
 
-    where = {"aspect": "teaching"}
+    docs = []
     if dept:
-        where = {"$and": [{"aspect": {"$eq": "teaching"}}, {"department": {"$eq": dept}}]}
-
-    try:
-        docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter=where)
-    except Exception:
+        # The model's department string may not exactly match the stored value
+        # (e.g. "math" vs "mathematics"); if the filter finds nothing, drop it
+        # rather than failing — the semantic query still ranks the right dept highly.
+        try:
+            docs = _db.similarity_search(
+                search_q, k=RETRIEVAL_K,
+                filter={"$and": [{"aspect": {"$eq": "teaching"}}, {"department": {"$eq": dept}}]},
+            )
+        except Exception:
+            docs = []
+    if not docs:
         docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter={"aspect": "teaching"})
 
     if not docs:
