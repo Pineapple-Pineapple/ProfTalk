@@ -1,0 +1,150 @@
+"""Pure, dependency-free logic extracted from api/query.py.
+
+No imports of langchain / anthropic / sentence-transformers so this module can be
+imported and unit-tested without loading models or an API key.
+"""
+import re
+
+import pandas as pd
+
+
+def expand_partial_code(code: str, course_codes: set[str]) -> list[str]:
+    if code in course_codes:
+        return [code]
+    normalized = code.upper().replace(" ", "")
+    matches = [c for c in course_codes
+               if c.replace(" ", "") == normalized or c.replace(" ", "").endswith(normalized)]
+    if not matches:
+        m = re.search(r'(\d\w+)$', normalized)
+        if m:
+            suffix = m.group(1)
+            matches = [c for c in course_codes if c.replace(" ", "").endswith(suffix)]
+    return matches
+
+
+def disambig_response(last_name: str, matches: pd.DataFrame, max_options: int) -> dict:
+    options = [
+        {
+            "name": f"{r['first_name']} {r['last_name']}",
+            "department": r.get("department") or "",
+            "rmp_rating": round(float(r["rmp_avg_rating"]), 1),
+            "rmp_num_ratings": int(r["rmp_num_ratings"]),
+        }
+        for _, r in matches.head(max_options).iterrows()
+    ]
+    return {
+        "kind": "disambig",
+        "answer": f"Found {len(matches)} professors with the last name "
+                  f"{last_name.capitalize()} — which did you mean?",
+        "disambig_options": options,
+    }
+
+
+def merge_duplicate_profs(df: pd.DataFrame) -> pd.DataFrame:
+    """Merge rows where two RMP profiles share the same full name (cross-dept duplicates).
+    Keeps the dominant profile's prof_id/department; combines num_ratings and
+    weighted-averages all score columns."""
+    _WEIGHTED = ["rmp_avg_rating", "rmp_avg_difficulty", "rmp_pct_would_take_again",
+                 "avg_clarity", "avg_helpfulness"]
+    df = df.copy()
+    df["_full"] = df["first_name"] + " " + df["last_name"]
+    singles = df[~df.duplicated("_full", keep=False)].drop(columns=["_full"])
+    dupes = df[df.duplicated("_full", keep=False)]
+    merged = []
+    for _, group in dupes.groupby("_full"):
+        dom = group.loc[group["rmp_num_ratings"].idxmax()].copy()
+        total = group["rmp_num_ratings"].sum()
+        dom["rmp_num_ratings"] = total
+        if total > 0:
+            for col in _WEIGHTED:
+                if col in group.columns:
+                    dom[col] = (group[col] * group["rmp_num_ratings"]).sum() / total
+        merged.append(dom)
+    if not merged:
+        return singles
+    return pd.concat([singles, pd.DataFrame(merged)], ignore_index=True).drop(
+        columns=["_full"], errors="ignore")
+
+
+def build_dept_prefix_map(reviews_df: pd.DataFrame, professors: pd.DataFrame,
+                          threshold: float) -> dict[str, set[str]]:
+    """dept (lowercase) -> set of course-code prefixes owned by that dept (> threshold of reviews).
+    reviews_df must already have a '_prefix' column."""
+    merged = reviews_df.merge(professors[["prof_id", "department"]], on="prof_id", how="inner")
+    merged["_dept_lower"] = merged["department"].str.lower()
+    total_by_prefix = merged.groupby("_prefix").size()
+    dept_prefix = merged.groupby(["_dept_lower", "_prefix"]).size()
+    result: dict[str, set[str]] = {}
+    for (dept, prefix), count in dept_prefix.items():
+        if count / total_by_prefix[prefix] > threshold:
+            result.setdefault(dept, set()).add(prefix)
+    return result
+
+
+def regret(s: pd.Series, min_retake: int) -> float:
+    """Fraction who would NOT take again; neutral 0.5 below the sample floor."""
+    valid = s.dropna()
+    if len(valid) < min_retake:
+        return 0.5
+    return float((valid == 0).sum() / len(valid))
+
+
+def norm(col: pd.Series) -> pd.Series:
+    """Min-max normalise a column to 0-1 (robust to a zero-width range)."""
+    mn, mx = col.min(), col.max()
+    return (col - mn) / (mx - mn + 1e-9)
+
+
+def course_score(stats: pd.DataFrame, difficulty_w: float, clarity_w: float,
+                 regret_w: float) -> pd.Series:
+    """Combined 0-1 'hardness' score over a candidate set of course stats."""
+    return (
+        norm(stats["avg_difficulty"]) * difficulty_w
+        + (1 - norm(stats["avg_clarity"])) * clarity_w
+        + norm(stats["pct_no_retake"]) * regret_w
+    )
+
+
+def resolve_prof_name(name: str, professors: pd.DataFrame,
+                      prof_by_full_name: dict, reviews_df: pd.DataFrame,
+                      max_options: int, course_code: str = None) -> "pd.Series | dict":
+    """Returns a professor row (pd.Series) or a disambig/error dict.
+    course_code is used to break ties when a name is ambiguous."""
+    name = name.strip()
+    if name.lower() in prof_by_full_name:
+        return prof_by_full_name[name.lower()]
+    parts = name.split()
+    last = parts[-1].lower()
+    first = parts[0].lower()
+    last_matches = professors[professors["last_name"].str.lower() == last]
+    first_matches = professors[professors["first_name"].str.lower() == first]
+
+    def _narrow_by_course(matches: pd.DataFrame) -> pd.DataFrame:
+        if not course_code or matches.empty:
+            return matches
+        taught = set(reviews_df[reviews_df["course_code"] == course_code]["prof_id"].astype(str))
+        narrowed = matches[matches["prof_id"].astype(str).isin(taught)]
+        if not narrowed.empty:
+            return narrowed
+        prefix = course_code.split()[0] if " " in course_code else ""
+        if prefix:
+            prefix_taught = set(reviews_df[reviews_df["_prefix"] == prefix]["prof_id"].astype(str))
+            narrowed_prefix = matches[matches["prof_id"].astype(str).isin(prefix_taught)]
+            if not narrowed_prefix.empty:
+                return narrowed_prefix
+        return matches
+
+    if len(last_matches) == 1:
+        return last_matches.iloc[0]
+    if len(first_matches) == 1:
+        return first_matches.iloc[0]
+    for candidates in (last_matches, first_matches):
+        if len(candidates) > 1:
+            narrowed = _narrow_by_course(candidates)
+            if len(narrowed) == 1:
+                return narrowed.iloc[0]
+    if len(last_matches) > 1:
+        return disambig_response(last, last_matches, max_options)
+    if len(first_matches) > 1:
+        return disambig_response(first, first_matches, max_options)
+    return {"kind": "error", "answer": f"No professor found matching '{name}'.", "professors": []}
