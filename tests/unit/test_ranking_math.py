@@ -6,20 +6,25 @@ from api.logic import regret, norm, course_score, build_dept_prefix_map, alias_p
 ALIASES = {"ibio": ["IBEHS", "IBH"]}
 
 
+def test_alias_matched_in_raw_query():
+    # the model rephrased "ibio" as a (wrong) department, but the literal query wins
+    assert alias_prefixes("", "integrative biology", "best ibio prof", ALIASES) == {"IBEHS", "IBH"}
+
+
 def test_alias_expands_program_abbreviation():
-    assert alias_prefixes("IBIO", "ibio", ALIASES) == {"IBEHS", "IBH"}
+    assert alias_prefixes("IBIO", "ibio", "best ibio prof", ALIASES) == {"IBEHS", "IBH"}
 
 
-def test_alias_matches_department_when_no_prefix():
-    assert alias_prefixes("", "ibio", ALIASES) == {"IBEHS", "IBH"}
+def test_alias_matches_model_field_when_not_in_query():
+    assert alias_prefixes("IBIO", "ibio", "best program prof", ALIASES) == {"IBEHS", "IBH"}
 
 
 def test_unknown_prefix_falls_back_to_literal():
-    assert alias_prefixes("COMPSCI", "computer science", ALIASES) == {"COMPSCI"}
+    assert alias_prefixes("COMPSCI", "computer science", "best compsci prof", ALIASES) == {"COMPSCI"}
 
 
 def test_no_prefix_no_alias_is_empty():
-    assert alias_prefixes("", "biology", ALIASES) == set()
+    assert alias_prefixes("", "biology", "best biology prof", ALIASES) == set()
 
 
 def test_regret_neutral_below_floor():

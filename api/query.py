@@ -405,7 +405,7 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     rank_direction = intent.get("rank_direction") or "bottom"
     course_level = intent.get("course_level")
     course_prefix = (intent.get("course_prefix") or "").strip().upper()
-    prefixes = logic.alias_prefixes(course_prefix, dept, _prefix_aliases)
+    prefixes = logic.alias_prefixes(course_prefix, dept, query, _prefix_aliases)
     using_prefix = bool(prefixes)
 
     if prefixes:
@@ -588,7 +588,7 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     course_level = intent.get("course_level")
 
     course_prefix = (intent.get("course_prefix") or "").strip().upper()
-    prefixes = logic.alias_prefixes(course_prefix, dept, _prefix_aliases)
+    prefixes = logic.alias_prefixes(course_prefix, dept, query, _prefix_aliases)
 
     df = _professors.copy()
     if prefixes:
