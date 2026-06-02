@@ -103,6 +103,12 @@ _dept_prefix_map: dict[str, set[str]] = logic.build_dept_prefix_map(
     _reviews_df, _professors, DEPT_PREFIX_THRESHOLD
 )
 
+# alias (lower-case) -> real course-code prefixes, e.g. "ibio" -> ["IBEHS", "IBH"]
+_prefix_aliases: dict[str, list[str]] = {
+    str(k).lower(): [str(p).upper() for p in (v or [])]
+    for k, v in (_settings.get("course_prefix_aliases") or {}).items()
+}
+
 INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
 
@@ -399,9 +405,10 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     rank_direction = intent.get("rank_direction") or "bottom"
     course_level = intent.get("course_level")
     course_prefix = (intent.get("course_prefix") or "").strip().upper()
-    using_prefix = bool(course_prefix)
+    prefixes = logic.alias_prefixes(course_prefix, dept, _prefix_aliases)
+    using_prefix = bool(prefixes)
 
-    if course_prefix:
+    if prefixes:
         # Filter by course prefix directly — professor department is irrelevant.
         # This includes cross-dept professors (e.g. a SE prof teaching a COMPSCI course).
         merged = _reviews_df.copy()
@@ -429,9 +436,9 @@ def _handle_course_ranking(query: str, intent: dict) -> dict:
     course_stats = course_stats[course_stats["avg_difficulty"].notna()]
     course_stats = course_stats[course_stats["course_code"].isin(_course_codes)]
 
-    if course_prefix:
+    if prefixes:
         course_stats = course_stats[
-            course_stats["course_code"].str.split().str[0] == course_prefix
+            course_stats["course_code"].str.split().str[0].isin(prefixes)
         ]
     elif dept:
         allowed_prefixes: set[str] = set()
@@ -581,15 +588,16 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     course_level = intent.get("course_level")
 
     course_prefix = (intent.get("course_prefix") or "").strip().upper()
+    prefixes = logic.alias_prefixes(course_prefix, dept, _prefix_aliases)
 
     df = _professors.copy()
-    if course_prefix:
-        # Use course activity to define "CS prof", not RMP department label.
-        # Includes cross-dept professors who predominantly teach that prefix.
+    if prefixes:
+        # Use course activity to define membership (which prefixes a prof teaches),
+        # not the RMP department label. Aliases (e.g. ibio -> IBEHS/IBH) expand here.
         prefix_prof_ids = set(
             _reviews_df[
                 (_reviews_df["_date"] >= _cutoff) &
-                (_reviews_df["course_code"].str.split().str[0] == course_prefix) &
+                (_reviews_df["course_code"].str.split().str[0].isin(prefixes)) &
                 (_reviews_df["course_code"].isin(_course_codes))
             ]["prof_id"].astype(str).unique()
         )
@@ -607,6 +615,16 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     else:
         if rank_by != "count":
             df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
+
+    if df.empty:
+        where = dept or (course_prefix.lower() if course_prefix else "")
+        suffix = f" for '{where}'" if where else ""
+        return {
+            "kind": "ranking",
+            "answer": f"I couldn't find ranking data{suffix}. Try naming a department such as "
+                      "computer science, math, or engineering.",
+            "professors": [],
+        }
 
     scope = f" in {dept}" if dept else ""
     level_scope = f" (year {course_level})" if course_level else ""

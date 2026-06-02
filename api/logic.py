@@ -23,6 +23,18 @@ def raw_course_code(query: str, course_codes: set[str]) -> str:
     return raw if expand_partial_code(raw, course_codes) else ""
 
 
+def alias_prefixes(course_prefix: str, department: str, alias_map: dict) -> set[str]:
+    """Resolve a program abbreviation to the real course-code prefixes it covers.
+    `alias_map` has lower-cased keys mapping to lists of uppercase prefixes (from
+    settings). The intent model's course_prefix or department is matched against it
+    (e.g. 'ibio' -> {'IBEHS','IBH'}). With no alias hit, falls back to the literal
+    course_prefix (preserving existing single-prefix behavior), else the empty set."""
+    for key in (course_prefix.lower(), (department or "").lower()):
+        if key and key in alias_map:
+            return set(alias_map[key])
+    return {course_prefix} if course_prefix else set()
+
+
 def expand_partial_code(code: str, course_codes: set[str]) -> list[str]:
     if code in course_codes:
         return [code]

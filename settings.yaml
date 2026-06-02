@@ -7,6 +7,15 @@ school_id: U2Nob29sLTE0NDA=
 excluded_prof_ids:
   - VGVhY2hlci0yMjE1MTAz  # Hussam Fetyan
 
+# Map a program/abbreviation to the real McMaster course-code prefix(es) it covers.
+# Used by the ranking handlers: a key is matched (case-insensitively) against the
+# intent model's course_prefix OR department, then expanded to the listed prefixes.
+# Add new aliases here, one line each.
+course_prefix_aliases:
+  ibio: [IBEHS, IBH]      # iBioMed
+  ibiomed: [IBEHS, IBH]
+  biomed: [IBEHS, IBH]
+
 intent_model: claude-haiku-4-5-20251001
 synthesis_model: claude-haiku-4-5-20251001
 embedding_model: sentence-transformers/all-mpnet-base-v2

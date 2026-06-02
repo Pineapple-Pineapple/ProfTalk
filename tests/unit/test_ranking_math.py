@@ -1,7 +1,25 @@
 import pandas as pd
 import pytest
 
-from api.logic import regret, norm, course_score, build_dept_prefix_map
+from api.logic import regret, norm, course_score, build_dept_prefix_map, alias_prefixes
+
+ALIASES = {"ibio": ["IBEHS", "IBH"]}
+
+
+def test_alias_expands_program_abbreviation():
+    assert alias_prefixes("IBIO", "ibio", ALIASES) == {"IBEHS", "IBH"}
+
+
+def test_alias_matches_department_when_no_prefix():
+    assert alias_prefixes("", "ibio", ALIASES) == {"IBEHS", "IBH"}
+
+
+def test_unknown_prefix_falls_back_to_literal():
+    assert alias_prefixes("COMPSCI", "computer science", ALIASES) == {"COMPSCI"}
+
+
+def test_no_prefix_no_alias_is_empty():
+    assert alias_prefixes("", "biology", ALIASES) == set()
 
 
 def test_regret_neutral_below_floor():
