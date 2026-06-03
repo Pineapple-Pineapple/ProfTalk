@@ -1,6 +1,27 @@
-from api.logic import expand_partial_code, raw_course_code
+from api.logic import expand_partial_code, raw_course_code, raw_course_codes
 
-CODES = {"COMPSCI 2SD3", "COMPSCI 2LC3", "SFWRENG 2DM3", "COMPSCI 2DM3", "MATH 1ZA3"}
+CODES = {"COMPSCI 2SD3", "COMPSCI 2LC3", "SFWRENG 2DM3", "COMPSCI 2DM3", "MATH 1ZA3",
+         "COMPSCI 2C03", "MATH 1A03"}
+
+
+def test_raw_code_letter_digit_middle():
+    # codes like 2C03 / 1A03 (a digit in the middle) must also be extracted
+    assert raw_course_code("how hard is 2c03", CODES) == "2C03"
+    assert raw_course_code("is MATH 1A03 hard", CODES) == "MATH 1A03"
+
+
+def test_raw_code_ignores_bare_years():
+    assert raw_course_code("what happened in 2024", CODES) == ""
+
+
+def test_raw_course_codes_extracts_two_for_comparison():
+    got = raw_course_codes("is COMPSCI 2C03 harder than COMPSCI 2DM3", CODES)
+    assert got == ["COMPSCI 2C03", "COMPSCI 2DM3"]
+
+
+def test_raw_course_codes_dedupes_and_ignores_non_codes():
+    assert raw_course_codes("how is COMPSCI 2LC3 vs COMPSCI 2LC3", CODES) == ["COMPSCI 2LC3"]
+    assert raw_course_codes("which prof is best", CODES) == []
 
 
 def test_exact_code_returns_itself():

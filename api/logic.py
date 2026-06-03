@@ -9,7 +9,9 @@ import re
 import pandas as pd
 
 
-_RAW_CODE_RE = re.compile(r'\b([A-Z]{2,9}\s+)?(\d[A-Za-z]{1,3}\d)\b')
+# McMaster codes are <digit><letter><alnum>(<alnum>)<digit>, e.g. 2C03, 1A03, 2LC3, 1ZA3.
+# Requiring a letter in position 2 avoids matching bare years like "2024".
+_RAW_CODE_RE = re.compile(r'\b([A-Z]{2,9}\s+)?(\d[A-Za-z][A-Za-z0-9]{1,2}\d)\b')
 
 
 def raw_course_code(query: str, course_codes: set[str]) -> str:
@@ -22,6 +24,20 @@ def raw_course_code(query: str, course_codes: set[str]) -> str:
         return ""
     raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
     return raw if expand_partial_code(raw, course_codes) else ""
+
+
+def raw_course_codes(query: str, course_codes: set[str]) -> list[str]:
+    """Every course-code token in the text that resolves to a real course, canonicalized
+    and de-duplicated in order. Used to detect course-vs-course comparison queries."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in _RAW_CODE_RE.finditer(query):
+        raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
+        expanded = expand_partial_code(raw, course_codes)
+        if expanded and expanded[0] not in seen:
+            seen.add(expanded[0])
+            out.append(expanded[0])
+    return out
 
 
 def alias_prefixes(course_prefix: str, department: str, query: str, alias_map: dict) -> set[str]:
