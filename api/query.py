@@ -24,6 +24,7 @@ VECTOR_DB_DIR = pathlib.Path(_settings["vector_db_dir"])
 INTENT_MODEL = _settings.get("intent_model", "claude-haiku-4-5-20251001")
 SYNTHESIS_MODEL = _settings.get("synthesis_model", "claude-haiku-4-5-20251001")
 RANKING_MIN_REVIEWS = int(_settings.get("ranking_min_reviews", 20))
+MIN_DEPT_PROFS = int(_settings.get("min_dept_profs", 5))
 MIN_LEVEL_REVIEWS = int(_settings.get("min_level_reviews", 5))
 MIN_COURSE_REVIEWS = int(_settings.get("min_course_reviews", 5))
 RECENCY_YEARS = int(_settings.get("recency_years", 5))
@@ -114,14 +115,15 @@ INTENT_SYSTEM = """\
 Classify a question about McMaster professors. Reply with valid JSON only, no markdown.
 
 Fields:
-- kind: "semantic" | "ranking" | "lookup" | "disambig" | "comparison" | "off_topic"
+- kind: "semantic" | "ranking" | "lookup" | "disambig" | "comparison" | "stats" | "off_topic"
   - semantic: teaching style, personality, clarity, helpfulness, course quality/experience, attendance policy, OR any question that names a specific professor
-  - ranking: ONLY for metric-based superlatives with no specific prof or course named — highest/lowest RMP rating, easiest/hardest marker, who to avoid across a department
+  - ranking: ONLY for metric-based superlatives with no specific prof or course named — highest/lowest RMP rating, easiest/hardest marker, who to avoid across a department; ALSO which department/faculty has the best/worst professors (target="departments")
   - lookup: ONLY when asking WHO TEACHES a specific course code
   - disambig: professor referred to by last name only with no first name given
-  - comparison: asking which of two or more named professors is better, worse, or how they differ
+  - comparison: asking which of two or more named professors OR two course codes is better, worse, harder, or how they differ
+  - stats: an aggregate number across a group — e.g. "average professor rating in computer science", "how many professors/courses are in X"
   - off_topic: completely unrelated to McMaster professors or courses (cooking, sports, other universities, etc.) — questions about McMaster course tools or systems (e.g. CalcCheck) are semantic, not off_topic
-- target: "courses" | "professors" — "courses" when the question is about courses or classes (e.g. "hardest courses", "easiest classes"), "professors" when about people (e.g. "worst professor", "best marker")
+- target: "courses" | "professors" | "departments" — "courses" for hardest/easiest courses, "professors" for best/worst professor, "departments" for which department/faculty has the best/worst professors
 - department: lowercase department name if clearly stated, else null
 - prof_last_name: last name of a mentioned professor (only if it is clearly the last name), else null
 - prof_first_name: first name if a professor is referred to by first name only OR as part of a full name, else null
@@ -134,6 +136,8 @@ Fields:
 - course_level: 1|2|3|4 if a specific year (e.g. "first year", "second year") is mentioned, else null
 - course_prefix: uppercase McMaster course code prefix when the department maps clearly to one (e.g. "SFWRENG" for software engineering, "COMPSCI" for computer science/CS, "MATH" for mathematics, "PHYSICS" for physics, "COMMERCE" for business/commerce), null if unclear. Set for both professor and course ranking queries.
 - comparison_profs: when kind is "comparison", list of exactly the names as given (e.g. ["Kahl", "Emil"] or ["Scott", "Maccio"]), else null
+- exclude_profs: list of professor names the user wants excluded (e.g. "a good CS prof who isn't Kahl" -> ["Kahl"], "besides Scott" -> ["Scott"]), else null
+- stat: when kind is "stats", one of "avg_rating" | "count_profs" | "count_courses", else null
 
 Rules:
 - A professor referred to by first name only (e.g. "is Emil a bad prof?") → prof_first_name="Emil", prof_last_name=null
@@ -146,6 +150,10 @@ Rules:
 - "hardest marker" or "who to avoid" → rank_by="difficulty"/"rating", rank_direction="bottom"
 - "most reviews" / "most reviewed" → rank_by="count", rank_direction="top"
 - "hardest/easiest courses/classes" → target="courses"; "worst/best professor/marker" → target="professors"
+- "which department/faculty has the best/worst profs" → kind="ranking", target="departments"
+- "average rating in [dept]", "how many profs/courses in [dept]" → kind="stats" with the matching stat
+- "is COURSE_A harder than COURSE_B" → kind="comparison" (course codes go in comparison_profs)
+- "a good prof who isn't X" / "besides X" / "other than X" → set exclude_profs=["X"]
 Examples:
 {"kind":"ranking","target":"courses","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"hardest difficult computer science courses","rank_by":"difficulty","rank_direction":"bottom","course_level":null}
 {"kind":"ranking","target":"professors","department":"computer science","prof_last_name":null,"prof_first_name":null,"course_code":null,"semantic_query":"worst lowest rated computer science professor","rank_by":"rating","rank_direction":"bottom","course_level":null}
@@ -184,20 +192,39 @@ async def query(req: QueryRequest):
              intent.get("rank_direction"))
 
     # A bare/explicit code the user typed beats the model's guess (handles "1za3", "2lc3").
+    # A real course code also means the question is on-topic, even if the model said otherwise.
     raw_code = _raw_course_code(req.query)
     if raw_code:
         intent["course_code"] = raw_code
+        if kind == "off_topic":
+            kind = intent["kind"] = "semantic"
+
+    # Course-vs-course comparison is detected from the text: the model labels it
+    # inconsistently (sometimes "comparison", sometimes "semantic"), so two real course
+    # codes plus comparison phrasing routes here regardless of kind.
+    cmp_codes = logic.raw_course_codes(req.query, _course_codes)
+    if len(cmp_codes) >= 2 and (kind == "comparison" or re.search(
+            r"\b(harder|easier|tougher|better|worse|vs|versus|compare|than)\b", req.query, re.I)):
+        return _handle_course_comparison(req.query, cmp_codes)
 
     if kind == "off_topic":
         return {"kind": "off_topic", "answer": "I can only answer questions about McMaster University professors and courses.", "professors": []}
 
+    # Professors the user asked to exclude ("a good prof who isn't Kahl").
+    excluded = _excluded_names(intent)
+
     if kind == "comparison":
         return _handle_comparison(req.query, intent)
 
+    if kind == "stats":
+        return _handle_stats(req.query, intent)
+
     if kind == "ranking" and not intent.get("course_code"):
+        if intent.get("target") == "departments":
+            return _handle_dept_ranking(req.query, intent)
         if intent.get("target") == "courses":
             return _handle_course_ranking(req.query, intent)
-        return _handle_ranking(req.query, intent)
+        return _handle_ranking(req.query, intent, exclude=excluded)
 
     if kind == "lookup" and intent.get("course_code"):
         return _handle_lookup(req.query, intent["course_code"])
@@ -206,21 +233,26 @@ async def query(req: QueryRequest):
     query_lower = req.query.lower()
     full_name_matches = [row for name, row in _prof_by_full_name.items() if name in query_lower]
     if len(full_name_matches) == 1:
-        return _handle_single_prof(req.query, intent, full_name_matches[0])
+        r = full_name_matches[0]
+        if f"{r['first_name']} {r['last_name']}" not in excluded:
+            return _handle_single_prof(req.query, intent, r)
 
     # Resolve a named professor, tolerating swapped first/last slots, nicknames
     # (Vince->Vincent) and misspelled surnames (maclean->McLean). When resolution
     # relied on a guess, `note` carries the canonical name so the answer can clarify it.
+    # A professor named only to be excluded must not become the subject of the answer.
     resolved = logic.resolve_named_prof(
         intent.get("prof_first_name"), intent.get("prof_last_name"),
         _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS,
     )
     if resolved["kind"] == "single":
-        return _handle_single_prof(req.query, intent, resolved["row"], note=resolved.get("note"))
-    if resolved["kind"] == "disambig":
+        r = resolved["row"]
+        if f"{r['first_name']} {r['last_name']}" not in excluded:
+            return _handle_single_prof(req.query, intent, r, note=resolved.get("note"))
+    elif resolved["kind"] == "disambig":
         return resolved["response"]
 
-    return _handle_semantic(req.query, intent)
+    return _handle_semantic(req.query, intent, exclude=excluded)
 
 
 def _rerank(query: str, docs: list, top_n: int) -> list:
@@ -256,7 +288,8 @@ def _raw_course_code(query):
     return logic.raw_course_code(query, _course_codes)
 
 
-def _handle_semantic(query: str, intent: dict) -> dict:
+def _handle_semantic(query: str, intent: dict, exclude: set = None) -> dict:
+    exclude = exclude or set()
     search_q = intent.get("semantic_query") or query
     dept = (intent.get("department") or "").strip().lower()
     course_code = (intent.get("course_code") or "").strip()
@@ -269,6 +302,12 @@ def _handle_semantic(query: str, intent: dict) -> dict:
         return _handle_year_course_query(query, search_q, dept, int(course_level),
                                          rank_by=intent.get("rank_by"),
                                          rank_direction=intent.get("rank_direction"))
+
+    # Keep an excluded professor's name out of the search text so it doesn't dominate
+    # retrieval ("a good CS prof who isn't Kahl" must not pull Kahl's reviews).
+    for nm in exclude:
+        for tok in nm.split():
+            search_q = re.sub(rf"\b{re.escape(tok)}\b", " ", search_q, flags=re.I)
 
     docs = []
     if dept:
@@ -284,6 +323,9 @@ def _handle_semantic(query: str, intent: dict) -> dict:
             docs = []
     if not docs:
         docs = _db.similarity_search(search_q, k=RETRIEVAL_K, filter={"aspect": "teaching"})
+
+    if exclude:
+        docs = [d for d in docs if d.metadata.get("name") not in exclude]
 
     if not docs:
         return {"kind": "error", "answer": "No results found for that question."}
@@ -312,7 +354,15 @@ def _handle_course_query(query: str, search_q: str, course_code: str) -> dict:
         return {"kind": "semantic", "answer": f"No review data found for {course_code}.", "professors": []}
 
     context = "\n\n---\n\n".join(d.page_content for d in docs[:COURSE_CONTEXT_LIMIT])
-    answer = _synthesize(query, context, docs)
+    # When the user asks about grades, prepend a computed grade distribution so the
+    # answer is grounded in real numbers rather than a few anecdotes.
+    hint = None
+    if re.search(r"\b(grade|grades|gpa|mark|marks)\b", query, re.I):
+        dist = _grade_distribution(target_codes[:MAX_EXPAND_CODES])
+        if dist:
+            context = dist + "\n\n---\n\n" + context
+            hint = "Summarize the reported grade distribution given at the top of the context."
+    answer = _synthesize(query, context, docs, hint=hint)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=3)}
 
 
@@ -585,7 +635,8 @@ def _handle_comparison(query: str, intent: dict) -> dict:
     return {"kind": "comparison", "answer": answer, "professors": profs}
 
 
-def _handle_ranking(query: str, intent: dict) -> dict:
+def _handle_ranking(query: str, intent: dict, exclude: set = None) -> dict:
+    exclude = exclude or set()
     dept = (intent.get("department") or "").strip().lower()
     rank_by = intent.get("rank_by") or "rating"
     rank_direction = intent.get("rank_direction") or "top"
@@ -620,6 +671,9 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     else:
         if rank_by != "count":
             df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
+
+    if exclude:
+        df = df[~(df["first_name"] + " " + df["last_name"]).isin(exclude)]
 
     # user-specified thresholds, e.g. "more than 100 ratings", "rated above 4"
     min_ratings = intent.get("min_ratings")
@@ -775,3 +829,125 @@ def _unique_profs(docs, limit: int, dept: str = None) -> list[dict]:
         if len(result) >= limit:
             break
     return result
+
+
+def _excluded_names(intent: dict) -> set:
+    """Canonical full names the user asked to exclude (e.g. "Kahl" -> {"Wolfram Kahl"})."""
+    names: set = set()
+    for raw in (intent.get("exclude_profs") or []):
+        parts = str(raw).split()
+        if not parts:
+            continue
+        first, last = (parts[0], parts[-1]) if len(parts) >= 2 else (None, parts[0])
+        res = logic.resolve_named_prof(first, last, _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS)
+        if res["kind"] == "single":
+            r = res["row"]
+            names.add(f"{r['first_name']} {r['last_name']}")
+        elif res["kind"] == "disambig":
+            for opt in res["response"].get("disambig_options", []):
+                names.add(opt["name"])
+    return names
+
+
+def _grade_distribution(codes: list) -> str:
+    """One-line reported-grade distribution for the given course codes, or '' if none."""
+    sub = _reviews_df[_reviews_df["course_code"].isin(codes)]
+    grades = sub["grade"].dropna().astype(str).str.strip()
+    grades = grades[~grades.str.lower().isin({"", "rather not say", "not sure", "not sure yet",
+                                              "n/a", "na", "none", "audit/no grade"})]
+    if grades.empty:
+        return ""
+    counts = grades.value_counts()
+    total = int(counts.sum())
+    parts = [f"{g}: {int(n)} ({100 * int(n) / total:.0f}%)" for g, n in counts.head(8).items()]
+    return f"Reported grades for {'/'.join(codes)} ({total} reviews stating a grade): " + ", ".join(parts)
+
+
+def _handle_dept_ranking(query: str, intent: dict) -> dict:
+    ascending = (intent.get("rank_direction") or "top") == "bottom"
+    df = _professors[_professors["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
+    grp = (
+        df.groupby("department")
+        .agg(avg_rating=("rmp_avg_rating", "mean"), n_profs=("prof_id", "count"))
+        .reset_index()
+    )
+    grp = grp[grp["n_profs"] >= MIN_DEPT_PROFS]
+    if grp.empty:
+        return {"kind": "ranking", "answer": "Not enough rated professors to rank departments.", "professors": []}
+    grp = grp.sort_values("avg_rating", ascending=ascending).head(RANKING_TOP_N)
+    lines = [
+        f"{r['department']}: average rating {r['avg_rating']:.2f}/5.0 across {int(r['n_profs'])} well-rated professors"
+        for _, r in grp.iterrows()
+    ]
+    label = "Lowest" if ascending else "Highest"
+    context = (f"{label}-rated departments by mean professor rating "
+               f"(professors with >= {RANKING_MIN_REVIEWS} ratings):\n" + "\n".join(lines))
+    hint = ("Answer which department has the best (or worst) professors using these aggregate "
+            "means. Lead with the top department and its average; mention a couple of runners-up.")
+    answer = _synthesize(query, context, docs=None, hint=hint)
+    return {"kind": "ranking", "answer": answer, "professors": []}
+
+
+def _handle_course_comparison(query: str, codes: list) -> dict:
+    codes = codes[:2]
+    rows = []
+    for code in codes:
+        sub = _reviews_df[(_reviews_df["course_code"] == code) & (_reviews_df["_date"] >= _cutoff)]
+        if sub.empty:
+            sub = _reviews_df[_reviews_df["course_code"] == code]
+        crow = _courses[_courses["course_code"] == code]
+        title = str(crow.iloc[0].get("title") or "") if not crow.empty else ""
+        rows.append((code, title, sub["difficulty_rating"].mean(), sub["clarity_rating"].mean(), len(sub)))
+    stat_lines = [
+        f"{code} ({title}): difficulty {d:.1f}/5.0, clarity {c:.1f}/5.0, {n} reviews"
+        for code, title, d, c, n in rows
+    ]
+    context_docs = []
+    for code in codes:
+        for aspect in ("course_info", "course"):
+            context_docs.extend(_db.similarity_search(
+                query, k=2,
+                filter={"$and": [{"aspect": {"$eq": aspect}}, {"course_code": {"$eq": code}}]},
+            ))
+    context = "Course comparison (averages across recent reviews):\n" + "\n".join(stat_lines)
+    if context_docs:
+        context += "\n\n---\n\n" + "\n\n---\n\n".join(d.page_content for d in context_docs)
+    hint = (f"Compare {codes[0]} and {codes[1]} directly on difficulty and student experience. "
+            "Use the numeric averages to say which is harder, and explain why from the reviews.")
+    answer = _synthesize(query, context, context_docs, hint=hint)
+    return {"kind": "comparison", "answer": answer, "professors": _unique_profs(context_docs, limit=4)}
+
+
+def _handle_stats(query: str, intent: dict) -> dict:
+    stat = intent.get("stat") or "avg_rating"
+    dept = (intent.get("department") or "").strip().lower()
+    course_prefix = (intent.get("course_prefix") or "").strip().upper()
+    prefixes = logic.alias_prefixes(course_prefix, dept, query, _prefix_aliases)
+
+    df = _professors
+    scope = "McMaster"
+    if prefixes:
+        pids = set(_reviews_df[_reviews_df["course_code"].str.split().str[0].isin(prefixes)]["prof_id"].astype(str))
+        df = df[df["prof_id"].astype(str).isin(pids)]
+        scope = "/".join(sorted(prefixes))
+    elif dept:
+        df = df[df["department"].str.lower().str.contains(dept, na=False)]
+        scope = dept
+
+    if stat == "count_courses":
+        merged = _reviews_df.merge(df[["prof_id"]], on="prof_id", how="inner")
+        codes = merged["course_code"].dropna()
+        codes = codes[codes.isin(_course_codes)]
+        if prefixes:
+            codes = codes[codes.str.split().str[0].isin(prefixes)]
+        context = f"There are {codes.nunique()} distinct courses with reviews in {scope}."
+    elif stat == "count_profs":
+        context = f"There are {df['prof_id'].nunique()} professors with RateMyProfessors profiles in {scope}."
+    else:
+        rated = df[df["rmp_num_ratings"] >= 1]
+        if rated.empty:
+            return {"kind": "stats", "answer": f"No rating data found for {scope}.", "professors": []}
+        context = (f"The average professor rating in {scope} is "
+                   f"{rated['rmp_avg_rating'].mean():.2f}/5.0, across {len(rated)} rated professors.")
+    answer = _synthesize(query, context, docs=None, hint="State the figure directly and briefly.")
+    return {"kind": "stats", "answer": answer, "professors": []}
