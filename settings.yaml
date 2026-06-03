@@ -12,11 +12,20 @@ excluded_prof_ids:
 # intent model's course_prefix OR department, then expanded to the listed prefixes.
 # Add new aliases here, one line each.
 course_prefix_aliases:
-  # iBioMed = IBEHS only. NOTE: IBH is a different program (Integrated Business
+  # iBioMed = IBEHS only. NOTE: IBH is a DIFFERENT program (Integrated Business
   # & Humanities), so it must NOT be listed here.
   ibio: [IBEHS]
   ibiomed: [IBEHS]
   biomed: [IBEHS]
+  # Honours Arts & Science program
+  artsci: [ARTSSCI]
+  arts and science: [ARTSSCI]
+  # Bachelor of Health Sciences (BHSc) — distinct from HLTHAGE (Health, Aging & Society)
+  bhsc: [HTHSCI]
+  health sci: [HTHSCI]
+  # Life Sciences
+  life sci: [LIFESCI]
+  lifesci: [LIFESCI]
 
 intent_model: claude-haiku-4-5-20251001
 synthesis_model: claude-haiku-4-5-20251001
