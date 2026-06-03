@@ -3,6 +3,7 @@
 No imports of langchain / anthropic / sentence-transformers so this module can be
 imported and unit-tested without loading models or an API key.
 """
+import difflib
 import re
 
 import pandas as pd
@@ -66,7 +67,7 @@ def disambig_response(last_name: str, matches: pd.DataFrame, max_options: int) -
     ]
     return {
         "kind": "disambig",
-        "answer": f"Found {len(matches)} professors with the last name "
+        "answer": f"Found {len(matches)} professors named "
                   f"{last_name.capitalize()} — which did you mean?",
         "disambig_options": options,
     }
@@ -180,3 +181,114 @@ def resolve_prof_name(name: str, professors: pd.DataFrame,
     if len(first_matches) > 1:
         return disambig_response(first, first_matches, max_options)
     return {"kind": "error", "answer": f"No professor found matching '{name}'.", "professors": []}
+
+
+def equivalent_first_names(token: str, groups: list[set[str]]) -> set[str]:
+    """All interchangeable forms of a first name (lower-cased), including the token.
+    Returns {token} when no nickname group contains it."""
+    t = (token or "").strip().lower()
+    if not t:
+        return set()
+    for group in groups:
+        if t in group:
+            return {g.lower() for g in group} | {t}
+    return {t}
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def fuzzy_surname(token: str, surnames: set[str]) -> str | None:
+    """Conservative surname typo-correction. Assumes `token` is NOT an exact surname.
+    Returns the closest real surname only when it is within edit distance 2 AND is a
+    single clear winner; otherwise None (so we never silently guess the wrong person)."""
+    t = (token or "").strip().lower()
+    if not t or t in surnames:
+        return None
+    close = [c for c in difflib.get_close_matches(t, surnames, n=3, cutoff=0.8)
+             if _edit_distance(t, c) <= 2]
+    if not close:
+        return None
+    if len(close) == 1:
+        return close[0]
+    # multiple near matches -> only accept if there is a strict best
+    return close[0] if _edit_distance(t, close[0]) < _edit_distance(t, close[1]) else None
+
+
+def resolve_named_prof(first, last, professors, nickname_groups, max_options) -> dict:
+    """Resolve an intended professor from (first, last) name tokens, tolerating
+    nicknames and misspelled surnames. The classifier sometimes swaps the slots, so
+    both assignments are tried for a full name. Returns one of:
+      {"kind":"single","row":<Series>,"note":<full name or None>}
+      {"kind":"disambig","response":<dict>}
+      {"kind":"none"}
+    `note` is the canonical "First Last" when a nickname/spelling guess was made (so the
+    caller can have the answer clarify who it means), else None."""
+    first = (first or "").strip().lower()
+    last = (last or "").strip().lower()
+    tokens = [t for t in (last, first) if t]
+    if not tokens:
+        return {"kind": "none"}
+
+    fn = professors["first_name"].astype(str).str.lower()
+    ln = professors["last_name"].astype(str).str.lower()
+    surnames = set(ln.dropna())
+
+    def _single(row, fcand, corrected):
+        rf, rl = str(row["first_name"]), str(row["last_name"])
+        guessed = (bool(fcand) and rf.lower() != fcand) or bool(corrected)
+        return {"kind": "single", "row": row, "note": (f"{rf} {rl}" if guessed else None)}
+
+    # Two distinct tokens: a full name. Try both slot assignments.
+    if len(tokens) == 2:
+        disambig = None
+        for fcand, lcand in ((first, last), (last, first)):
+            group = equivalent_first_names(fcand, nickname_groups)
+            if lcand in surnames:
+                lset, corrected = {lcand}, None
+            else:
+                corr = fuzzy_surname(lcand, surnames)
+                lset, corrected = ({corr}, corr) if corr else (set(), None)
+            if not lset:
+                continue
+            df = professors[fn.isin(group) & ln.isin(lset)]
+            if len(df) == 1:
+                return _single(df.iloc[0], fcand, corrected)
+            if len(df) > 1 and disambig is None:
+                disambig = disambig_response(corrected or lcand, df, max_options)
+        if disambig is not None:
+            return {"kind": "disambig", "response": disambig}
+
+    # One token (or the full-name attempt found nothing): exact surname, then first
+    # name (with nicknames), then a corrected surname as a last resort.
+    for tok in tokens:
+        df = professors[ln == tok]
+        if len(df) == 1:
+            return _single(df.iloc[0], "", None)
+        if len(df) > 1:
+            return {"kind": "disambig", "response": disambig_response(tok, df, max_options)}
+
+        df = professors[fn.isin(equivalent_first_names(tok, nickname_groups))]
+        if len(df) == 1:
+            return _single(df.iloc[0], tok, None)
+        if len(df) > 1:
+            return {"kind": "disambig", "response": disambig_response(tok, df, max_options)}
+
+        corr = fuzzy_surname(tok, surnames)
+        if corr:
+            df = professors[ln == corr]
+            if len(df) == 1:
+                return _single(df.iloc[0], "", corr)
+            if len(df) > 1:
+                return {"kind": "disambig", "response": disambig_response(corr, df, max_options)}
+
+    return {"kind": "none"}
