@@ -8,6 +8,7 @@ import anthropic
 import pandas as pd
 import yaml
 from api import logic
+from api.nicknames import NICKNAME_GROUPS
 from fastapi import APIRouter
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -128,6 +129,8 @@ Fields:
 - semantic_query: rephrase for embedding search, expand abbreviations
 - rank_by: "rating" | "difficulty" | "count" — use "difficulty" for easiest/hardest marker, "count" for most/fewest reviews, else "rating"
 - rank_direction: "top" | "bottom" — "top" = best/highest/easiest/most, "bottom" = worst/lowest/hardest/fewest/avoid
+- min_ratings: integer if the user requires a minimum number of RMP ratings (e.g. "more than 100 ratings", "at least 50 reviews"), else null
+- min_rating: number 0-5 if the user requires a minimum overall rating (e.g. "rated above 4", "4+ stars"), else null
 - course_level: 1|2|3|4 if a specific year (e.g. "first year", "second year") is mentioned, else null
 - course_prefix: uppercase McMaster course code prefix when the department maps clearly to one (e.g. "SFWRENG" for software engineering, "COMPSCI" for computer science/CS, "MATH" for mathematics, "PHYSICS" for physics, "COMMERCE" for business/commerce), null if unclear. Set for both professor and course ranking queries.
 - comparison_profs: when kind is "comparison", list of exactly the names as given (e.g. ["Kahl", "Emil"] or ["Scott", "Maccio"]), else null
@@ -156,6 +159,7 @@ When context includes course codes (e.g. COMMERCE 1BA3), you MUST name the speci
 The context begins with objective RMP numeric ratings — trust those numbers even when review text sounds positive or mixed.
 Many RMP reviews are sarcastic; reconcile them with the actual score.
 Reviews include the month and year they were written in brackets — factor in recency when relevant.
+If the context marks a course "[RETIRED COURSE — no longer offered at McMaster]", state that the course is no longer offered.
 Do not say "based on the data" or "according to reviews" — just answer."""
 
 
@@ -204,22 +208,17 @@ async def query(req: QueryRequest):
     if len(full_name_matches) == 1:
         return _handle_single_prof(req.query, intent, full_name_matches[0])
 
-    # Resolve a named professor. The classifier sometimes swaps the slots (e.g. tags the
-    # first name "Wolfram" as a last name), so try each provided token against BOTH the
-    # last-name and first-name columns before falling through to semantic search.
-    last_name = (intent.get("prof_last_name") or "").strip().lower()
-    first_name = (intent.get("prof_first_name") or "").strip().lower()
-    for token in [t for t in (last_name, first_name) if t]:
-        last_matches = _professors[_professors["last_name"].str.lower() == token]
-        if len(last_matches) == 1:
-            return _handle_single_prof(req.query, intent, last_matches.iloc[0])
-        if len(last_matches) > 1:
-            return _disambig_response(token, last_matches)
-        first_matches = _professors[_professors["first_name"].str.lower() == token]
-        if len(first_matches) == 1:
-            return _handle_single_prof(req.query, intent, first_matches.iloc[0])
-        if len(first_matches) > 1:
-            return _disambig_response(token, first_matches)
+    # Resolve a named professor, tolerating swapped first/last slots, nicknames
+    # (Vince->Vincent) and misspelled surnames (maclean->McLean). When resolution
+    # relied on a guess, `note` carries the canonical name so the answer can clarify it.
+    resolved = logic.resolve_named_prof(
+        intent.get("prof_first_name"), intent.get("prof_last_name"),
+        _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS,
+    )
+    if resolved["kind"] == "single":
+        return _handle_single_prof(req.query, intent, resolved["row"], note=resolved.get("note"))
+    if resolved["kind"] == "disambig":
+        return resolved["response"]
 
     return _handle_semantic(req.query, intent)
 
@@ -378,7 +377,7 @@ def _handle_lookup(query: str, course_code: str) -> dict:
 
 
 
-def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
+def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series, note: str = None) -> dict:
     prof_name = f"{prof_row['first_name']} {prof_row['last_name']}"
     all_docs = _db.similarity_search(
         query, k=20,
@@ -395,8 +394,14 @@ def _handle_single_prof(query: str, intent: dict, prof_row: pd.Series) -> dict:
     other_docs = _rerank(query, [d for d in all_docs if d.metadata.get("aspect") != "course"], RERANK_TOP_N)
 
     docs = other_docs + course_docs
+    # When the name was resolved via a nickname or spelling correction, make the answer
+    # transparent that it's interpreting the name rather than silently assuming.
+    hint = None
+    if note:
+        hint = (f"The user named the professor imprecisely (a nickname or misspelling); "
+                f"you are describing {note}. Open by briefly confirming you mean {note}.")
     context = "\n\n---\n\n".join(d.page_content for d in docs)
-    answer = _synthesize(query, context, docs)
+    answer = _synthesize(query, context, docs, hint=hint)
     return {"kind": "semantic", "answer": answer, "professors": _unique_profs(docs, limit=SINGLE_PROF_LIMIT)}
 
 
@@ -615,6 +620,20 @@ def _handle_ranking(query: str, intent: dict) -> dict:
     else:
         if rank_by != "count":
             df = df[df["rmp_num_ratings"] >= RANKING_MIN_REVIEWS]
+
+    # user-specified thresholds, e.g. "more than 100 ratings", "rated above 4"
+    min_ratings = intent.get("min_ratings")
+    min_rating = intent.get("min_rating")
+    if min_ratings:
+        try:
+            df = df[df["rmp_num_ratings"] >= int(float(min_ratings))]
+        except (TypeError, ValueError):
+            pass
+    if min_rating:
+        try:
+            df = df[df["rmp_avg_rating"] >= float(min_rating)]
+        except (TypeError, ValueError):
+            pass
 
     if df.empty:
         where = dept or (course_prefix.lower() if course_prefix else "")
