@@ -121,10 +121,10 @@ def refresh(settings: dict, *, full: bool = False, force: bool = False, refresh_
         reviews = read_json(reviews_path, {})
         state = read_json(state_path)
         if state is None:
-            state = seed_state(professors_before, reviews,
-                               reviews_path.stat().st_mtime if reviews_path.exists() else 0)
+            # existing reviews count as just checked: a changed rating count still triggers a refetch,
+            # but the first run doesn't refetch (and re-embed) everything as "stale"
+            state = seed_state(professors_before, reviews, time.time())
             log(f"no fetch state yet: seeded from existing data ({len(state)} professors)")
-        before = _digest(professors_before, reviews)
 
         def checkpoint(r, s):
             atomic_write_json(reviews_path, r, indent=None)
@@ -135,12 +135,16 @@ def refresh(settings: dict, *, full: bool = False, force: bool = False, refresh_
             max_age_days=float(settings.get("refresh_max_age_days", 30)), checkpoint=checkpoint, log=log)
         atomic_write_json(raw / "professors.json", professors)
 
-        changed = _digest(professors, reviews) != before
+        # compare with what was last *published*, not with raw/ before this run: an interrupted run can
+        # leave raw/ updated but never published, and that still has to be built and swapped in
+        digest = _digest(professors, reviews)
+        changed = digest != (old_manifest or {}).get("digest")
         courses_missing = not (raw / "courses.json").exists()
         live_missing = not (paths.artifacts / "professors.csv").exists() or not paths.vector_db.exists()
         if not (changed or force or refresh_courses or courses_missing or live_missing):
             log("no changes since the last refresh; live data left as is")
-            manifest = {**(old_manifest or {}), "last_checked": started, "last_check_stats": fetch_stats}
+            manifest = {**(old_manifest or {}), "last_checked": started, "last_check_stats": fetch_stats,
+                        "digest": digest}
             atomic_write_json(paths.manifest, manifest)
             return {"published": False, **fetch_stats}
 
@@ -174,7 +178,7 @@ def refresh(settings: dict, *, full: bool = False, force: bool = False, refresh_
         shutil.rmtree(staging, ignore_errors=True)
 
         manifest = {"published_at": started, "last_checked": started, "duration_s": round(time.time() - started),
-                    "counts": counts, "fetch": fetch_stats, "embed": embed_stats, "full": full}
+                    "counts": counts, "fetch": fetch_stats, "embed": embed_stats, "full": full, "digest": digest}
         atomic_write_json(paths.manifest, manifest)
         log(f"published: {counts}; embeddings {embed_stats}. Restart the API to serve the new data.")
         return {"published": True, **manifest}

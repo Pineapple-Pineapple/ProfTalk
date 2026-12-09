@@ -206,3 +206,52 @@ def test_swap_in_and_rollback(tmp_path):
     assert (paths.previous / "artifacts" / "f").read_text() == "old"
     rollback(paths)
     assert (paths.artifacts / "f").read_text() == "old" and not paths.previous.exists()
+
+
+def _refresh_env(tmp_path, monkeypatch, profs, reviews):
+    """refresh() with RMP calls stubbed out; building stops at the course step with a sentinel."""
+    import json
+    import pipeline.fetch_professors as fp
+    import pipeline.fetch_reviews as fr
+    import pipeline.normalize_courses as nc
+    from pipeline import refresh as rf
+    raw = tmp_path / "raw"; raw.mkdir()
+    (raw / "professors.json").write_text(json.dumps(profs))
+    (raw / "reviews.json").write_text(json.dumps(reviews))
+    (raw / "courses.json").write_text("{}")
+    art = tmp_path / "artifacts"; art.mkdir(); (art / "professors.csv").write_text("x")
+    (tmp_path / "vector_db").mkdir()
+    monkeypatch.setattr(fp, "fetch_professors", lambda client, school: profs)
+    monkeypatch.setattr(fr, "fetch_reviews_incremental", lambda *a, **k: {"fetched": 0})
+
+    class Build(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Build
+    monkeypatch.setattr(nc, "load_courses", stop)
+    settings = {"output_dir": str(raw), "artifacts_dir": str(art), "vector_db_dir": str(tmp_path / "vector_db"),
+                "school_id": "s"}
+    return rf, settings, Build, tmp_path / "manifest.json"
+
+
+def test_refresh_skips_when_published_digest_matches(tmp_path, monkeypatch):
+    import json
+    profs, reviews = [{"id": "a", "numRatings": 1}], {"a": [{"comment": "x"}]}
+    rf, settings, Build, manifest = _refresh_env(tmp_path, monkeypatch, profs, reviews)
+    manifest.write_text(json.dumps({"digest": rf._digest(profs, reviews), "published_at": 1}))
+    assert rf.refresh(settings, client=object())["published"] is False
+
+
+def test_refresh_rebuilds_raw_left_unpublished_by_an_interrupted_run(tmp_path, monkeypatch):
+    # raw/ already holds the new reviews (fetched by a run that died before publishing): nothing new is
+    # fetched this time, but the published digest differs, so it must still build
+    import json
+    profs, reviews = [{"id": "a", "numRatings": 2}], {"a": [{"comment": "x"}, {"comment": "new"}]}
+    rf, settings, Build, manifest = _refresh_env(tmp_path, monkeypatch, profs, reviews)
+    manifest.write_text(json.dumps({"digest": "published-before-the-crash", "published_at": 1}))
+    with pytest.raises(Build):
+        rf.refresh(settings, client=object())
+    manifest.unlink()  # no manifest at all (data published by the old manual pipeline): also builds
+    with pytest.raises(Build):
+        rf.refresh(settings, client=object())

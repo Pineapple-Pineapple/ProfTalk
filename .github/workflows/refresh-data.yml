@@ -1,7 +1,10 @@
 name: Refresh data
 
-# Incrementally re-pull RateMyProfessors data on the server and restart the API if anything changed.
-# Runs weekly, or by hand from the Actions tab ("Run workflow"). Uses the same secrets as deploy.yml.
+# Weekly incremental re-pull of RateMyProfessors data. The heavy work (fetching, embedding) runs on
+# this GitHub runner, not on the VPS: the VPS has ~4 GB RAM shared with other apps, and a refresh there
+# ran it out of memory. The runner copies the live data down, refreshes it, and only if something
+# changed uploads it back, swaps it in (old copy kept in data/.previous for `pipeline.run rollback`)
+# and restarts the API. Run by hand from the Actions tab ("Run workflow").
 on:
   schedule:
     - cron: "0 9 * * 1"   # Mondays 09:00 UTC
@@ -16,31 +19,83 @@ concurrency:
   group: refresh-data
   cancel-in-progress: false
 
+env:
+  REMOTE: /opt/proftalk/data
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
-      - name: Refresh on server
-        uses: appleboy/ssh-action@v1
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: root
-          key: ${{ secrets.VPS_SSH_KEY }}
-          command_timeout: 90m
-          script: |
-            set -eu
-            cd /opt/proftalk
-            manifest=data/manifest.json
-            before=$(grep -o '"published_at": [0-9.]*' "$manifest" 2>/dev/null || true)
-            # One-off container from the deployed image, sharing the API's data volume. HF_HOME keeps
-            # the embedding model cached on the volume instead of re-downloading it every run.
-            docker compose run --rm -e HF_HOME=/app/data/.hf_cache proftalk \
-              python -m pipeline.run refresh ${{ inputs.full && '--full' || '' }}
-            after=$(grep -o '"published_at": [0-9.]*' "$manifest" 2>/dev/null || true)
-            if [ "$before" != "$after" ]; then
-              echo "New data published; restarting the API to load it"
-              docker compose restart proftalk
-            else
-              echo "No changes; API left running"
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies (CPU-only torch)
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-all-mpnet-base-v2
+
+      - name: SSH setup
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_vps && chmod 600 ~/.ssh/id_vps
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          printf 'Host vps\n  HostName %s\n  User root\n  IdentityFile ~/.ssh/id_vps\n  ServerAliveInterval 15\n' "$HOST" > ~/.ssh/config
+
+      - name: Download live data
+        run: |
+          mkdir -p data
+          rsync -a --info=stats1 vps:"$REMOTE"/raw vps:"$REMOTE"/artifacts vps:"$REMOTE"/vector_db data/
+          rsync -a vps:"$REMOTE"/manifest.json data/ 2>/dev/null || echo "no manifest yet"
+          du -sh data/*
+
+      - name: Refresh
+        run: |
+          before=$(grep -o '"published_at": [0-9.]*' data/manifest.json 2>/dev/null || true)
+          python -m pipeline.run refresh ${{ inputs.full && '--full' || '' }}
+          after=$(grep -o '"published_at": [0-9.]*' data/manifest.json 2>/dev/null || true)
+          if [ "$before" != "$after" ]; then echo "CHANGED=1" >> "$GITHUB_ENV"; else echo "No changes"; fi
+          python -m pipeline.run status
+
+      - name: Upload raw data and fetch state (also when nothing was published)
+        run: |
+          ssh vps "rm -rf $REMOTE/.incoming && mkdir -p $REMOTE/.incoming"
+          rsync -a --info=stats1 data/raw data/manifest.json vps:"$REMOTE"/.incoming/
+
+      - name: Upload new data and swap it in
+        if: env.CHANGED == '1'
+        run: rsync -a --info=stats1 data/artifacts data/vector_db vps:"$REMOTE"/.incoming/
+
+      - name: Apply on the server
+        run: |
+          # same layout as pipeline/refresh.py swap_in, so `pipeline.run rollback` on the server still works
+          ssh vps "set -eu; cd $REMOTE
+            if [ -d .incoming/artifacts ]; then
+              rm -rf .previous && mkdir .previous
+              for d in artifacts vector_db; do
+                [ -e \$d ] && mv \$d .previous/\$d
+                mv .incoming/\$d \$d
+              done
             fi
-            docker compose run --rm proftalk python -m pipeline.run status
+            rm -rf raw && mv .incoming/raw raw
+            mv .incoming/manifest.json manifest.json
+            rm -rf .incoming .staging"
+          if [ "${CHANGED:-}" = "1" ]; then
+            ssh vps "cd /opt/proftalk && docker compose restart proftalk"
+            echo "New data published; API restarted"
+            sleep 30
+            ssh vps "docker ps --filter name=proftalk-proftalk --format '{{.Names}} {{.Status}}'"
+          else
+            echo "No changes; API left running"
+          fi
