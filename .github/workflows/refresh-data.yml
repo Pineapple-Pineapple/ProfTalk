@@ -1,0 +1,46 @@
+name: Refresh data
+
+# Incrementally re-pull RateMyProfessors data on the server and restart the API if anything changed.
+# Runs weekly, or by hand from the Actions tab ("Run workflow"). Uses the same secrets as deploy.yml.
+on:
+  schedule:
+    - cron: "0 9 * * 1"   # Mondays 09:00 UTC
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Refetch every professor's reviews (slow; normally only changed ones are fetched)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: refresh-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refresh on server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 90m
+          script: |
+            set -eu
+            cd /opt/proftalk
+            manifest=data/manifest.json
+            before=$(grep -o '"published_at": [0-9.]*' "$manifest" 2>/dev/null || true)
+            # One-off container from the deployed image, sharing the API's data volume. HF_HOME keeps
+            # the embedding model cached on the volume instead of re-downloading it every run.
+            docker compose run --rm -e HF_HOME=/app/data/.hf_cache proftalk \
+              python -m pipeline.run refresh ${{ inputs.full && '--full' || '' }}
+            after=$(grep -o '"published_at": [0-9.]*' "$manifest" 2>/dev/null || true)
+            if [ "$before" != "$after" ]; then
+              echo "New data published; restarting the API to load it"
+              docker compose restart proftalk
+            else
+              echo "No changes; API left running"
+            fi
+            docker compose run --rm proftalk python -m pipeline.run status

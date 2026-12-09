@@ -1,15 +1,18 @@
+import hashlib
+import json
 import pathlib
 import shutil
 
 import pandas as pd
-import yaml
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from transformers import AutoTokenizer
 from tqdm import tqdm
 
-_settings = yaml.safe_load(pathlib.Path("settings.yaml").read_text()) or {}
+from pipeline.common import load_settings
+
+_settings = load_settings()
 EMBEDDING_MODEL: str = _settings.get("embedding_model", "sentence-transformers/all-mpnet-base-v2")
 MIN_COURSE_REVIEWS: int = int(_settings.get("min_course_reviews", 3))
 RECENCY_YEARS: int = int(_settings.get("recency_years", 3))
@@ -233,7 +236,7 @@ def _build_course_docs(reviews: pd.DataFrame, courses: pd.DataFrame, tok) -> lis
     return docs
 
 
-def build_vector_store(artifacts_dir: pathlib.Path, vector_db_dir: pathlib.Path):
+def build_documents(artifacts_dir: pathlib.Path) -> list[Document]:
     professors = pd.read_csv(artifacts_dir / "professors.csv")
     reviews = pd.read_csv(artifacts_dir / "reviews.csv")
     courses = pd.read_csv(artifacts_dir / "courses.csv").set_index("course_code")
@@ -257,24 +260,78 @@ def build_vector_store(artifacts_dir: pathlib.Path, vector_db_dir: pathlib.Path)
 
     all_docs.extend(_build_course_docs(reviews, courses, tok))
     print(f"Built {len(all_docs)} documents")
+    return all_docs
 
-    if vector_db_dir.exists():
+
+def content_hash(doc: Document) -> str:
+    """Fingerprint of everything that ends up in the store for this doc (text + metadata)."""
+    meta = {k: v for k, v in doc.metadata.items() if k != "content_hash"}
+    payload = doc.page_content + "\x00" + json.dumps(meta, sort_keys=True, default=str)
+    return hashlib.sha1(payload.encode()).hexdigest()
+
+
+def make_embeddings():
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL, encode_kwargs={"normalize_embeddings": True})
+
+
+def sync_vector_store(docs: list[Document], vector_db_dir: pathlib.Path, embeddings=None,
+                      batch_size: int = EMBED_BATCH_SIZE) -> dict:
+    """Make the Chroma store at vector_db_dir hold exactly `docs`, re-embedding only what changed:
+    new or changed docs (by content hash) are upserted, docs no longer produced are deleted."""
+    seen: set[str] = set()
+    for d in docs:
+        d.metadata["content_hash"] = content_hash(d)
+        if d.metadata["doc_id"] in seen:
+            raise ValueError(f"duplicate doc_id {d.metadata['doc_id']}")
+        seen.add(d.metadata["doc_id"])
+
+    db = Chroma(persist_directory=str(vector_db_dir), embedding_function=embeddings or make_embeddings())
+    existing = db.get(include=["metadatas"])
+    have = {i: (m or {}).get("content_hash") for i, m in zip(existing["ids"], existing["metadatas"])}
+
+    # Stores built before content hashing: hash what's stored, so identical docs aren't re-embedded.
+    unhashed = [i for i, h in have.items() if h is None]
+    backfill_ids, backfill_meta = [], []
+    for i in range(0, len(unhashed), batch_size):
+        got = db.get(ids=unhashed[i:i + batch_size], include=["documents", "metadatas"])
+        for doc_id, text, meta in zip(got["ids"], got["documents"], got["metadatas"]):
+            h = content_hash(Document(page_content=text or "", metadata=meta or {}))
+            have[doc_id] = h
+            backfill_ids.append(doc_id)
+            backfill_meta.append({**(meta or {}), "content_hash": h})
+
+    upsert = [d for d in docs if have.get(d.metadata["doc_id"]) != d.metadata["content_hash"]]
+    delete = [i for i in have if i not in seen]
+    stats = {"docs": len(docs), "unchanged": len(docs) - len(upsert),
+             "added": sum(1 for d in upsert if d.metadata["doc_id"] not in have),
+             "updated": sum(1 for d in upsert if d.metadata["doc_id"] in have), "deleted": len(delete)}
+    print(f"Vector store sync: {stats}")
+
+    upsert_ids = {d.metadata["doc_id"] for d in upsert}
+    keep = [(i, m) for i, m in zip(backfill_ids, backfill_meta) if i in seen and i not in upsert_ids]
+    for i in range(0, len(keep), batch_size):  # record hashes on unchanged legacy docs (no re-embedding)
+        chunk = keep[i:i + batch_size]
+        db._collection.update(ids=[c[0] for c in chunk], metadatas=[c[1] for c in chunk])
+    stats["hash_backfilled"] = len(keep)
+
+    for i in range(0, len(delete), batch_size):
+        db.delete(ids=delete[i:i + batch_size])
+    for i in tqdm(range(0, len(upsert), batch_size), desc="Embedding changed docs", unit="batch",
+                  disable=not upsert):
+        batch = upsert[i:i + batch_size]
+        ids = [d.metadata["doc_id"] for d in batch]
+        stale = [x for x in ids if x in have]
+        if stale:
+            db.delete(ids=stale)  # replace changed docs
+        db.add_documents(documents=batch, ids=ids)
+    return stats
+
+
+def build_vector_store(artifacts_dir: pathlib.Path, vector_db_dir: pathlib.Path, full: bool = False) -> dict:
+    """Bring the vector store in line with the artifacts. full=True wipes it and re-embeds everything."""
+    docs = build_documents(artifacts_dir)
+    if full and vector_db_dir.exists():
         shutil.rmtree(vector_db_dir)
-
-    embeddings = HuggingFaceEmbeddings(
-        model_name=EMBEDDING_MODEL,
-        encode_kwargs={"normalize_embeddings": True},
-    )
-
-    db = Chroma(
-        persist_directory=str(vector_db_dir),
-        embedding_function=embeddings,
-    )
-
-    ids = [d.metadata["doc_id"] for d in all_docs]
-    for i in tqdm(range(0, len(all_docs), EMBED_BATCH_SIZE), desc="Embedding", unit="batch"):
-        batch_docs = all_docs[i:i + EMBED_BATCH_SIZE]
-        batch_ids = ids[i:i + EMBED_BATCH_SIZE]
-        db.add_documents(documents=batch_docs, ids=batch_ids)
-
-    print(f"Saved {len(all_docs)} embeddings -> {vector_db_dir}")
+    stats = sync_vector_store(docs, vector_db_dir)
+    print(f"Vector store at {vector_db_dir} now holds {len(docs)} documents")
+    return stats

@@ -1,7 +1,7 @@
+import hashlib
 import json
 import re
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -9,6 +9,8 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 from tqdm import tqdm
+
+from pipeline.common import atomic_write_json
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -177,7 +179,7 @@ def fetch_course_details(
                     tqdm.write(f"Warning: {code}: {result['fetch_error']}")
 
     out = raw_dir / "courses.json"
-    out.write_text(json.dumps(details, indent=2))
+    atomic_write_json(out, details)
     print(f"Saved details for {len(details)} courses -> {out}")
     return details
 
@@ -221,6 +223,20 @@ def _resolve_one(raw: str, index: dict) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def stable_review_ids(prof_id: str, prof_reviews: list[dict]) -> list[str]:
+    """Deterministic review ids (same review -> same id on every run), unlike random uuids.
+    Identical duplicate reviews get a #n suffix so ids stay unique."""
+    seen: dict[str, int] = {}
+    out = []
+    for r in prof_reviews:
+        key = "|".join(str(r.get(k) or "") for k in ("date", "class", "comment"))
+        h = hashlib.sha1(f"{prof_id}|{key}".encode()).hexdigest()[:16]
+        n = seen.get(h, 0)
+        seen[h] = n + 1
+        out.append(h if n == 0 else f"{h}#{n}")
+    return out
+
+
 def normalize_all_reviews(reviews: dict, index: dict, artifacts_dir: Path) -> dict:
     normalized: dict[str, list] = {}
 
@@ -252,13 +268,35 @@ def normalize_all_reviews(reviews: dict, index: dict, artifacts_dir: Path) -> di
                 if prefix_freq.get(best.split()[0], 0) > 0:
                     resolved[raw] = best
 
+        ids = stable_review_ids(prof_id, prof_reviews)
         normalized[prof_id] = [
-            {"review_id": str(uuid.uuid4()), "course_code": resolved.get(r.get("class")), **r}
-            for r in prof_reviews
+            {"review_id": rid, "course_code": resolved.get(r.get("class")), **r}
+            for rid, r in zip(ids, prof_reviews)
         ]
 
     out = artifacts_dir / "reviews_enriched.json"
-    out.write_text(json.dumps(normalized, indent=2))
+    atomic_write_json(out, normalized)
     total = sum(len(v) for v in normalized.values())
     print(f"Saved {total} enriched reviews -> {out}")
     return normalized
+
+
+def load_courses(raw_dir, refresh: bool = False) -> dict:
+    """Course catalog index (scraped once and cached in raw/courses.json)."""
+    details_path = raw_dir / "courses.json"
+    if details_path.exists() and not refresh:
+        details = json.loads(details_path.read_text())
+        courses = sorted(details.keys())
+        print(f"Using cached course details ({len(courses)} courses)")
+    else:
+        courses, course_meta = scrape_canonical_courses(raw_dir)
+        details = fetch_course_details(course_meta, set(courses), raw_dir)
+
+    dead_courses: list[str] = sorted({
+        code
+        for d in details.values()
+        for field in ("prerequisites_dead", "antirequisites_dead")
+        for code in d.get(field, [])
+    })
+    print(f"Found {len(dead_courses)} dead course codes for index")
+    return build_index(courses, dead_courses)

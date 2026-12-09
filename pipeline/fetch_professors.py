@@ -1,6 +1,8 @@
-import json
-import requests
-from tqdm import tqdm
+"""Fetch the school's professor list (one cheap paginated query; always fetched in full)."""
+
+from __future__ import annotations
+
+from pipeline.rmp import RMPClient
 
 QUERY = """
 query NewSearchTeachersQuery($query: TeacherSearchQuery!, $count: Int!, $cursor: String) {
@@ -25,33 +27,17 @@ query NewSearchTeachersQuery($query: TeacherSearchQuery!, $count: Int!, $cursor:
 """
 
 
-def fetch_professors(school_id, url, headers, output_dir):
-    professors = []
-    cursor = None
-
-    with tqdm(desc="Scraping professors", unit="prof") as pbar:
-        while True:
-            variables = {"query": {"schoolID": school_id, "text": ""}, "count": 1000}
-            if cursor:
-                variables["cursor"] = cursor
-
-            resp = requests.post(url, json={"query": QUERY, "variables": variables}, headers=headers)
-            resp.raise_for_status()
-
-            body = resp.json()
-            if errors := body.get("errors"):
-                raise RuntimeError(f"GraphQL errors: {errors}")
-            page = body["data"]["newSearch"]["teachers"]
-
-            batch = [edge["node"] for edge in page["edges"]]
-            professors.extend(batch)
-            pbar.update(len(batch))
-
-            if not page["pageInfo"]["hasNextPage"]:
-                break
-            cursor = page["pageInfo"]["endCursor"]
-
-    out = output_dir / "professors.json"
-    out.write_text(json.dumps(professors, indent=2))
-    print(f"Saved {len(professors)} professors -> {out}")
-    return professors
+def fetch_professors(client: RMPClient, school_id: str, max_passes: int = 3) -> list[dict]:
+    """RMP's pagination isn't stable: a pass can return some professors twice and skip others. Duplicates
+    are the tell, so keep re-listing (merging by id) until a pass comes back clean."""
+    merged: dict[str, dict] = {}
+    for _ in range(max_passes):
+        nodes = list(client.paginate(
+            QUERY, {"query": {"schoolID": school_id, "text": ""}},
+            connection=lambda data: data["newSearch"]["teachers"], page_size=1000,
+        ))
+        ids = [n["id"] for n in nodes]
+        merged.update({n["id"]: n for n in nodes})
+        if len(ids) == len(set(ids)):
+            break
+    return sorted(merged.values(), key=lambda p: p["id"])

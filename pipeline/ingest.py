@@ -2,6 +2,8 @@ import json
 import pathlib
 import pandas as pd
 
+from pipeline.common import atomic_write_text
+
 
 def build_professors_df(raw_dir: pathlib.Path, artifacts_dir: pathlib.Path) -> pd.DataFrame:
     profs = json.loads((raw_dir / "professors.json").read_text())
@@ -55,7 +57,7 @@ def build_professors_df(raw_dir: pathlib.Path, artifacts_dir: pathlib.Path) -> p
     df = base.merge(computed, on="prof_id", how="left")
 
     out = artifacts_dir / "professors.csv"
-    df.to_csv(out, index=False)
+    atomic_write_text(out, df.to_csv(index=False))
     print(f"Saved professors ({len(df)} rows, {len(df.columns)} cols) -> {out}")
     return df
 
@@ -88,7 +90,7 @@ def build_reviews_df(artifacts_dir: pathlib.Path) -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
     out = artifacts_dir / "reviews.csv"
-    df.to_csv(out, index=False)
+    atomic_write_text(out, df.to_csv(index=False))
     print(f"Saved reviews ({len(df)} rows, {len(df.columns)} cols) -> {out}")
     return df
 
@@ -125,7 +127,7 @@ def build_courses_df(raw_dir: pathlib.Path, artifacts_dir: pathlib.Path) -> pd.D
 
     df = pd.DataFrame(rows)
     out = artifacts_dir / "courses.csv"
-    df.to_csv(out, index=False)
+    atomic_write_text(out, df.to_csv(index=False))
     print(f"Saved courses ({len(df)} rows, {len(df.columns)} cols) -> {out}")
     return df
 
