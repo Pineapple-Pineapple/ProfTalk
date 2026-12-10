@@ -7,7 +7,7 @@ import yaml
 pytestmark = pytest.mark.smoke
 
 BASE = "http://localhost:8000/api/query"
-VALID_KINDS = {"semantic", "ranking", "lookup", "disambig", "comparison", "off_topic", "error"}
+VALID_KINDS = {"semantic", "ranking", "lookup", "disambig", "comparison", "stats", "off_topic", "error"}
 
 
 def _queries():

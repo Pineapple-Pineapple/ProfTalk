@@ -11,6 +11,7 @@ _GATED = {
     "retrieval": "--run-retrieval",
     "intent": "--run-intent",
     "smoke": "--run-smoke",
+    "handlers": "--run-handlers",
 }
 
 
@@ -21,6 +22,9 @@ def pytest_addoption(parser):
                      help="run the intent-classifier eval (calls the API, costs money)")
     parser.addoption("--run-smoke", action="store_true", default=False,
                      help="run end-to-end smoke tests against a live server")
+    parser.addoption("--run-handlers", action="store_true", default=False,
+                     help="run query()/handler routing coverage (loads Chroma + real data, "
+                          "Anthropic calls mocked out, no cost)")
 
 
 def pytest_collection_modifyitems(config, items):

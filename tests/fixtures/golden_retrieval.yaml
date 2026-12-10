@@ -1,20 +1,123 @@
 # Golden retrieval set. expect_profs / expect_course must appear in top-k of an
 # unfiltered similarity_search (the recall the embedding layer can win on its own).
-- query: "what is COMPSCI 2LC3 like as a course?"
-  k: 20
-  expect_course: "COMPSCI 2LC3"
-- query: "reviews of Logical Reasoning for Computer Science COMPSCI 2LC3"
-  k: 20
-  expect_course: "COMPSCI 2LC3"
-- query: "what do students say about Emil Sekerinski's teaching?"
+# Queries are phrased like real RateMyProfessors questions — natural language,
+# informal/partial course codes or topic names, NEVER the exact stored course code.
+# Every target entity is present in the vector store.
+
+# --- Professors: natural questions, some with informal course context ---
+- query: "is Emil Sekerinski good at teaching"
   k: 20
   expect_profs: ["Emil Sekerinski"]
-- query: "is Wolfram Kahl a good professor"
+- query: "is Wolfram good for 2lc3"
   k: 20
   expect_profs: ["Wolfram Kahl"]
 - query: "what is Ryszard Janicki like to learn from"
   k: 20
   expect_profs: ["Ryszard Janicki"]
-- query: "Concurrent Systems COMPSCI 2SD3 difficulty"
+- query: "is Rita Cossa a hard marker in business"
+  k: 20
+  expect_profs: ["Rita Cossa"]
+- query: "how is Joe Kim for intro psych"
+  k: 20
+  expect_profs: ["Joe Kim"]
+- query: "is Lovric good at explaining calculus"
+  k: 20
+  expect_profs: ["Miroslav Lovric"]
+- query: "is Aaron Childs good for stats"
+  k: 20
+  expect_profs: ["Aaron Childs"]
+- query: "what do people think of Kajiura in bio"
+  k: 20
+  expect_profs: ["Lovaye Kajiura"]
+- query: "is Todd Alway an easy poli sci prof"
+  k: 20
+  expect_profs: ["Todd Alway"]
+- query: "Pippa Lock chemistry reviews"
+  k: 20
+  expect_profs: ["Pippa Lock"]
+- query: "is Simon Wood good for music"
+  k: 20
+  expect_profs: ["Simon Wood"]
+- query: "is Mat Savelli a good lecturer"
+  k: 20
+  expect_profs: ["Mat Savelli"]
+- query: "how does Reza Nejat teach physics"
+  k: 20
+  expect_profs: ["Reza Nejat"]
+- query: "is Teal McAteer worth taking in commerce"
+  k: 20
+  expect_profs: ["Teal McAteer"]
+- query: "how hard does Chris McLean grade in math"
+  k: 20
+  expect_profs: ["Chris McLean"]
+- query: "what are Walter Peace's geography classes like"
+  k: 20
+  expect_profs: ["Walter Peace"]
+- query: "is Jamal Deen a tough engineering professor"
+  k: 20
+  expect_profs: ["Jamal Deen"]
+- query: "Richard Day psychology reviews"
+  k: 20
+  expect_profs: ["Richard B Day"]
+- query: "is Jennifer Ostovich a harsh grader"
+  k: 20
+  expect_profs: ["Jennifer Ostovich"]
+- query: "how are Dworkin's biology lectures"
+  k: 20
+  expect_profs: ["Ian Dworkin"]
+- query: "how does Hannah Holmes teach economics"
+  k: 20
+  expect_profs: ["Hannah Holmes"]
+- query: "is Linda Davis a difficult chemistry prof"
+  k: 20
+  expect_profs: ["Linda Davis"]
+- query: "is Aadil a good commerce professor"
+  k: 20
+  expect_profs: ["Aadil Merali Juma"]
+- query: "is O'Shaughnessy good at explaining econ"
+  k: 20
+  expect_profs: ["Bridget O'Shaughnessy"]
+- query: "what is Mercier like as a geography prof"
+  k: 20
+  expect_profs: ["Michael Mercier"]
+
+# --- Courses: referenced by topic / title / informal code, never the exact code ---
+- query: "is logical reasoning for computer science a hard course"
+  k: 20
+  expect_course: "COMPSCI 2LC3"
+- query: "how tough is the concurrent systems comp sci course"
   k: 20
   expect_course: "COMPSCI 2SD3"
+- query: "is biodiversity evolution and humanity a hard first year bio course"
+  k: 20
+  expect_course: "BIOLOGY 1M03"
+- query: "how hard is introductory macroeconomics"
+  k: 20
+  expect_course: "ECON 1BB3"
+- query: "first introductory chemistry course difficulty"
+  k: 20
+  expect_course: "CHEM 1A03"
+- query: "is calculus for the life sciences difficult"
+  k: 20
+  expect_course: "MATH 1LS3"
+- query: "introductory financial accounting commerce reviews"
+  k: 20
+  expect_course: "COMMERCE 1AA3"
+- query: "intro to psychology neuroscience and behaviour workload"
+  k: 20
+  expect_course: "PSYCH 1X03"
+- query: "is first year linear algebra one hard"
+  k: 20
+  expect_course: "MATH 1B03"
+- query: "social psychology course reviews"
+  k: 20
+  expect_course: "PSYCH 2C03"
+- query: "how hard is the genetics biology course"
+  k: 20
+  expect_course: "BIOLOGY 2C03"
+- query: "is introduction to finance a tough commerce course"
+  k: 20
+  expect_course: "COMMERCE 2FA3"
+- query: "introductory mechanics physics course experience"
+  k: 20
+  expect_course: "PHYSICS 1D03"

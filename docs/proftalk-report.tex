@@ -1,0 +1,834 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.96}
+\definecolor{codekw}{rgb}{0.10,0.10,0.55}
+\definecolor{codestr}{rgb}{0.10,0.45,0.10}
+\definecolor{codecom}{rgb}{0.45,0.45,0.45}
+\definecolor{boxblue}{rgb}{0.86,0.92,0.99}
+\definecolor{boxgreen}{rgb}{0.86,0.96,0.88}
+\definecolor{boxgray}{rgb}{0.92,0.92,0.92}
+\definecolor{boxyellow}{rgb}{0.99,0.96,0.83}
+\definecolor{boxpink}{rgb}{0.99,0.90,0.92}
+
+\lstdefinestyle{py}{
+  language=Python,
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecom}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framerule=0pt,
+  numbers=none,
+  columns=fullflexible,
+  keepspaces=true,
+  aboveskip=6pt,belowskip=6pt,
+}
+\lstset{style=py}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\tikzset{
+  box/.style={draw,rounded corners=2pt,align=center,minimum height=8mm,inner sep=4pt,font=\small},
+  data/.style={box,fill=boxblue},
+  proc/.style={box,fill=boxgray},
+  store/.style={box,fill=boxgreen},
+  dec/.style={diamond,draw,aspect=2,align=center,inner sep=1pt,fill=boxyellow,font=\footnotesize},
+  llm/.style={box,fill=boxpink},
+  arr/.style={-{Stealth[length=2mm]},thick},
+}
+
+\title{\textbf{ProfTalk: A Retrieval-Augmented System for\\ McMaster Professor and Course Question Answering}\\[4pt]
+\large Architecture, Embedding Pipeline, and Query-Time Behavior}
+\author{Engineering Report}
+\date{\today}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+\noindent ProfTalk is a retrieval-augmented generation (RAG) system that answers natural-language
+questions about McMaster University professors and courses, grounded in scraped
+RateMyProfessors (RMP) reviews and the official academic calendar. This report documents the
+system end to end: (i) the \emph{data acquisition pipeline} that scrapes, normalizes, and
+aggregates the source data into tabular artifacts; (ii) the \emph{document-construction and
+embedding pipeline}, including the token-budget chunking scheme that keeps every document within
+the embedder's context window; (iii) the \emph{query-time pipeline}, in which a lightweight
+language model classifies intent, deterministic routing dispatches to one of ten handlers, a
+vector store performs filtered nearest-neighbor retrieval, a cross-encoder reranks candidates, and
+a second language model synthesizes the answer; and (iv) the \emph{deployment} model. A section is
+devoted to the precise behavior triggered by each class of prompt, with mathematical detail on the
+embedding, similarity, and ranking computations.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+%==================================================================
+\section{System Overview}
+%==================================================================
+
+ProfTalk follows the canonical RAG pattern: an \emph{offline} pipeline transforms raw web data into
+an embedded vector store, and an \emph{online} pipeline answers user queries by retrieving relevant
+embedded documents and conditioning a language model on them. The two halves communicate only
+through three CSV artifacts and one persistent vector database.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm and 10mm]
+% offline
+\node[data] (rmp) {RateMyProfessors\\GraphQL API};
+\node[data,below=of rmp] (cal) {McMaster Academic\\Calendar (HTML)};
+\node[proc,right=of rmp] (scrape) {Scrape +\\Fetch reviews};
+\node[proc,right=of cal] (norm) {Scrape +\\Normalize courses};
+\node[proc,right=14mm of $(scrape)!0.5!(norm)$] (ingest) {Ingest\\(aggregate)};
+\node[data,right=of ingest] (csv) {Artifacts\\professors.csv\\reviews.csv\\courses.csv};
+\node[proc,below=10mm of csv] (embed) {Build docs +\\chunk + embed};
+\node[store,left=12mm of embed] (vdb) {Chroma\\vector store};
+
+\draw[arr] (rmp) -- (scrape);
+\draw[arr] (cal) -- (norm);
+\draw[arr] (scrape) -- (ingest);
+\draw[arr] (norm) -- (ingest);
+\draw[arr] (ingest) -- (csv);
+\draw[arr] (csv) -- (embed);
+\draw[arr] (embed) -- (vdb);
+
+% online
+\node[box,fill=white,below=18mm of vdb,xshift=-6mm] (user) {User query};
+\node[llm,right=of user] (intent) {Intent LLM\\(Haiku)};
+\node[dec,right=of intent] (route) {route};
+\node[store,below=9mm of route] (retr) {Filtered\\retrieval};
+\node[proc,left=of retr] (rerank) {Cross-encoder\\rerank};
+\node[llm,left=of rerank] (synth) {Synthesis LLM\\(Haiku)};
+\node[box,fill=white,left=of synth] (ans) {Answer +\\sidebar};
+
+\draw[arr] (user) -- (intent);
+\draw[arr] (intent) -- (route);
+\draw[arr] (route) -- (retr);
+\draw[arr] (vdb) -- (retr);
+\draw[arr] (retr) -- (rerank);
+\draw[arr] (rerank) -- (synth);
+\draw[arr] (synth) -- (ans);
+
+\begin{scope}[on background layer]
+\node[draw,dashed,rounded corners,fit=(rmp)(cal)(csv)(vdb)(embed),label=above:{\bfseries Offline pipeline}] {};
+\node[draw,dashed,rounded corners,fit=(user)(intent)(route)(retr)(rerank)(synth)(ans),label=below:{\bfseries Online pipeline (FastAPI)}] {};
+\end{scope}
+\end{tikzpicture}
+\caption{End-to-end architecture. The offline pipeline (top) produces CSV artifacts and an embedded
+Chroma store; the online pipeline (bottom) serves queries.}
+\end{figure}
+
+\paragraph{Technology stack.} The backend is a Python FastAPI service. Embeddings are produced by a
+Sentence-Transformers model (\code{all-mpnet-base-v2}) run locally; vectors are stored in Chroma
+(an embedded, HNSW-backed vector database). Intent classification and answer synthesis call
+Anthropic's Claude Haiku. Reranking uses a MiniLM cross-encoder. The frontend is a React/Vite
+single-page application served as static files by the same FastAPI process. The system is packaged
+as a Docker image and deployed to a VPS via GitHub Actions.
+
+\paragraph{Scale.} The current corpus comprises roughly $2{,}290$ professors, $\sim\!34{,}700$
+reviews ($\sim\!1{,}920$ professors carry at least one review), and $\sim\!3{,}315$ canonical
+course codes ($\sim\!1{,}548$ of which appear in reviews). After chunking, the vector store holds
+$18{,}976$ embedded documents.
+
+%==================================================================
+\section{Data Acquisition Pipeline}
+%==================================================================
+
+The offline pipeline is orchestrated by \code{pipeline/run.py}, which exposes the subcommands
+\code{scrape}, \code{fetch}, \code{normalize}, \code{ingest}, \code{embed}, and \code{all}. The
+stages are strictly sequential; each writes a JSON or CSV file that the next consumes.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=5mm and 7mm]
+\node[proc] (s) {\code{scrape}};
+\node[data,below=of s] (sj) {professors.json};
+\node[proc,right=18mm of s] (f) {\code{fetch}};
+\node[data,below=of f] (fj) {reviews.json};
+\node[proc,right=18mm of f] (n) {\code{normalize}};
+\node[data,below=of n] (nj) {reviews\_enriched.json\\courses.json};
+\node[proc,right=18mm of n] (i) {\code{ingest}};
+\node[data,below=of i] (ij) {*.csv};
+\node[proc,right=16mm of i] (e) {\code{embed}};
+\node[store,below=of e] (ej) {vector\_db};
+\draw[arr] (s) -- (sj);
+\draw[arr] (sj) -- (f);
+\draw[arr] (f) -- (fj);
+\draw[arr] (fj) -- (n);
+\draw[arr] (n) -- (nj);
+\draw[arr] (nj) -- (i);
+\draw[arr] (i) -- (ij);
+\draw[arr] (ij) -- (e);
+\draw[arr] (e) -- (ej);
+\end{tikzpicture}
+\caption{Pipeline stages and their file-level data dependencies.}
+\end{figure}
+
+\subsection{Professor scraping}
+\code{fetch\_professors.py} issues a paginated GraphQL query against the RMP endpoint, keyed by the
+school identifier. It cursors through pages of up to $1{,}000$ teachers, collecting for each the
+node id, first/last name, department, average rating, average difficulty, number of ratings, and
+``would take again'' percentage. The result is written to \code{professors.json}.
+
+\subsection{Review fetching}
+\code{fetch\_reviews.py} iterates over every professor and pages through that professor's
+\code{ratings} connection ($20$ per page). Each review record carries: \code{date},
+\code{comment}, \code{class} (a free-text course label as typed by the student), the three Likert
+ratings \code{clarityRating}, \code{helpfulRating}, \code{difficultyRating}, plus
+\code{wouldTakeAgain}, \code{grade}, \code{attendanceMandatory}, \code{ratingTags}, and thumbs
+up/down counts. Professors with no reviews are omitted. Output: \code{reviews.json}, keyed by
+professor id.
+
+\subsection{Course-calendar scraping and parsing}
+\code{normalize\_courses.py} scrapes the $34$-page McMaster undergraduate calendar listing. For
+each course it follows the course page and parses, via BeautifulSoup and regular expressions:
+the title, unit count, free-text description, and the prerequisite/antirequisite blocks. A subtle
+point is the distinction between \emph{linked} requisites (course codes that still hyperlink to a
+live calendar page) and \emph{dead} requisites (codes mentioned in the prose that no longer
+resolve to a live course):
+\begin{equation}
+\text{requisites} = \underbrace{\{c : c \text{ is a live hyperlink}\}}_{\text{linked}} \;\cup\;
+\underbrace{\{c : c \text{ matched in text}, c \notin \text{canonical}\}}_{\text{dead}} .
+\end{equation}
+Dead codes are later surfaced in retrieval text so the answerer can flag retired courses. Bare
+codes appearing without a department prefix (e.g.\ ``2MJ3'') are expanded using the parent course's
+prefix.
+
+\subsection{Course-code normalization}
+\label{sec:codenorm}
+Students type course labels inconsistently (``2dm3'', ``CompSci 2DM3'', ``data structures''). The
+\code{class} field must be resolved to a \emph{canonical} code (e.g.\ \code{SFWRENG 2DM3}). The
+normalizer builds two indexes over the union of live and dead codes:
+\begin{itemize}[nosep]
+  \item \textbf{exact}: $\{\text{prefix}\!+\!\text{code} \to \text{canonical}\}$, e.g.\ \code{COMPSCI2DM3} $\to$ \code{COMPSCI 2DM3};
+  \item \textbf{by\_code}: $\{\text{numeric code} \to [\text{canonical}, \dots]\}$, e.g.\ \code{2DM3} $\to$ \code{[COMPSCI 2DM3, SFWRENG 2DM3]}.
+\end{itemize}
+Resolution (\code{\_resolve\_one}) first tries an exact spaceless match; failing that, it looks up
+the numeric code and, if an explicit prefix was supplied, filters candidates by prefix. A code is
+accepted only when a \emph{single} candidate remains. A second pass disambiguates remaining
+ambiguous codes per professor using a frequency prior: the prefix that professor uses most often
+across their \emph{already-resolved} reviews breaks ties. Each review is assigned a fresh UUID and a
+(possibly \code{null}) \code{course\_code}; the output is \code{reviews\_enriched.json}.
+
+\paragraph{Resolution coverage.} Roughly $36\%$ of reviews end with a \code{null} course code (the
+label was too ambiguous or non-canonical). These reviews still contribute to professor-level
+documents but are invisible to course-specific queries --- a known limitation.
+
+\subsection{Artifact construction (ingest)}
+\code{ingest.py} flattens the JSON into three CSVs, computing per-professor aggregates along the
+way. Table~\ref{tab:artifacts} summarizes the artifacts.
+
+\begin{table}[h]
+\centering\small
+\caption{Tabular artifacts produced by the ingest stage.}
+\label{tab:artifacts}
+\begin{tabular}{@{}p{2.6cm}p{2.0cm}p{8.4cm}@{}}
+\toprule
+\textbf{File} & \textbf{Grain} & \textbf{Key columns} \\
+\midrule
+\code{professors.csv} & one prof & \code{prof\_id}, names, \code{department}, \code{rmp\_avg\_rating}, \code{rmp\_avg\_difficulty}, \code{rmp\_num\_ratings}, \code{rmp\_pct\_would\_take\_again}, and computed means: \code{avg\_clarity}, \code{avg\_helpfulness}, \code{thumbs\_up\_ratio}, \code{pct\_mandatory\_attendance}, \code{num\_unique\_courses} \\
+\addlinespace
+\code{reviews.csv} & one review & \code{review\_id}, \code{prof\_id}, \code{course\_code}, \code{date}, \code{comment}, \code{clarity\_rating}, \code{helpfulness\_rating}, \code{difficulty\_rating}, \code{would\_take\_again}, \code{grade}, \code{rating\_tags} \\
+\addlinespace
+\code{courses.csv} & one course & \code{course\_code}, \code{title}, \code{units}, \code{description}, \code{prerequisites(\_dead)}, \code{antirequisites(\_dead)}, \code{has\_reviews} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==================================================================
+\section{Document Construction and Chunking}
+%==================================================================
+
+The embedding stage (\code{pipeline/embed.py}) converts the CSVs into a set of short text
+\emph{documents}, each carrying metadata. This section is central to retrieval quality.
+
+\subsection{The four document aspects}
+Every document has an \code{aspect} that determines what it represents and how it is later filtered:
+
+\begin{table}[h]
+\centering\small
+\caption{Document aspects. Counts are for the current corpus.}
+\label{tab:aspects}
+\begin{tabular}{@{}llp{7.6cm}@{}}
+\toprule
+\textbf{aspect} & \textbf{grain} & \textbf{content} \\
+\midrule
+\code{teaching}     & prof              & clarity-sampled reviews; header names prof + department \\
+\code{grading}      & prof              & helpfulness-sampled reviews; ``grading and workload'' \\
+\code{course}       & prof $\times$ course & a professor's reviews for one course, with course metadata \\
+\code{course\_info} & course            & calendar metadata + pooled reviews across all instructors \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A professor with reviews yields two professor-level aspects (\code{teaching}, \code{grading}) plus
+one \code{course} document per course they have at least \code{min\_course\_reviews} reviews for.
+Each canonical course with reviews yields one \code{course\_info} document.
+
+\subsection{Balanced, recency-weighted sampling}
+A professor may have hundreds of reviews; only a representative subset is embedded. The sampler
+(\code{\_balanced\_sample}) (i) drops rows missing a comment or the relevant rating; (ii) prefers
+reviews within \code{recency\_years} (5) if enough exist; and (iii) selects a \emph{balanced}
+extreme sample --- the top $\lfloor n/2\rfloor$ and bottom $\lceil n/2\rceil$ rows by the relevant
+rating column --- so both praise and criticism are represented rather than a biased majority:
+\begin{equation}
+S \;=\; \mathrm{top}_{\lfloor n/2 \rfloor}(D, r)\;\cup\;\mathrm{bottom}_{\lceil n/2 \rceil}(D, r),
+\end{equation}
+where $D$ is the (recency-filtered) review set and $r$ the rating column (clarity for teaching,
+helpfulness for grading/course). Sample sizes are $n=30$ for teaching/grading/course-info and
+$n=20$ for prof-course documents.
+
+\subsection{The truncation problem}
+The embedding model truncates input at $384$ word-pieces. In the original design each document
+concatenated \emph{all} sampled reviews (up to 30) behind a single header, producing documents with
+a median of $\approx\!627$ tokens and a maximum exceeding $3{,}400$. Consequently \textbf{$66\%$ of
+documents exceeded the $384$-token window and were silently truncated before their vector was
+computed} --- only the header and first few reviews influenced the embedding. Because the balanced
+sample places the highest-rated reviews first, the embedded prefix was systematically biased toward
+praise, and any review in the truncated tail was unreachable by semantic search.
+
+Crucially, truncation affects only \emph{embedding}; the full text was still stored and passed to
+the synthesis model. The defect was therefore a \emph{retrieval} problem: relevant review text
+existed but could not be found.
+
+\subsection{Token-budget chunking}
+\label{sec:chunking}
+The fix splits each document so that \emph{every} emitted chunk fits the budget
+$T_{\max}=350$ tokens (leaving margin below 384 for special tokens). The header is repeated in each
+chunk; review lines are greedily packed until the next line would exceed the budget, at which point
+a new chunk is emitted. Oversized single fields are pre-clipped so one line cannot blow the budget:
+review comments to $500$ characters, course descriptions to $500$, and the (potentially enormous)
+de-duplicated \code{ratingTags} header string to $200$.
+
+\begin{lstlisting}[caption={Greedy token-budget chunker (\code{\_chunk\_docs}).},captionpos=b]
+def _chunk_docs(header, lines, base_meta, doc_id_base, tok):
+    header_tokens = len(tok.encode(header, add_special_tokens=False))
+    budget = max(20, CHUNK_MAX_TOKENS - header_tokens)   # CHUNK_MAX_TOKENS = 350
+    docs, cur, cur_tokens = [], [], 0
+    def emit():
+        idx = len(docs)
+        content = header if not cur else header + "\n" + "\n".join(cur)
+        docs.append(Document(page_content=content,
+            metadata={**base_meta, "doc_id": f"{doc_id_base}_c{idx}", "chunk": idx}))
+    for line in lines:
+        lt = len(tok.encode(line, add_special_tokens=False))
+        if cur and cur_tokens + lt > budget:
+            emit(); cur, cur_tokens = [], 0
+        cur.append(line); cur_tokens += lt
+    emit()                       # final chunk (also handles the no-lines case)
+    return docs
+\end{lstlisting}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=3mm and 8mm]
+\node[data] (big) {\textbf{Before}\\Prof X teaching\\(30 reviews,\\$\approx$627--3400 tok)};
+\node[align=center,right=14mm of big] (cut) {\footnotesize embed model\\truncates @ 384};
+\node[store,right=14mm of cut,fill=boxpink] (lost) {only header +\\$\sim$5 reviews\\embedded};
+\draw[arr] (big) -- (cut);
+\draw[arr] (cut) -- (lost);
+
+\node[data,below=12mm of big] (h) {\textbf{After}\\header (repeated)};
+\node[store,right=14mm of h,yshift=6mm] (c0) {chunk \_c0\\$\le 350$ tok};
+\node[store,right=14mm of h,yshift=-6mm] (c1) {chunk \_c1\\$\le 350$ tok};
+\node[right=8mm of c0,font=\footnotesize] (d0){fully embedded};
+\node[right=8mm of c1,font=\footnotesize] (d1){fully embedded};
+\draw[arr] (h) -- (c0);
+\draw[arr] (h) -- (c1);
+\end{tikzpicture}
+\caption{Chunking eliminates embedding-time truncation. Each chunk repeats the identifying header
+and carries a slice of reviews that fits the budget.}
+\end{figure}
+
+\paragraph{Effect.} Chunking raised the document count from $7{,}674$ to $18{,}976$ but reduced the
+fraction exceeding $384$ tokens from $66\%$ to $\approx\!0.1\%$ (median chunk $\approx\!300$
+tokens). Every sampled review is now embedded in some chunk.
+
+\subsection{Identity and metadata}
+Each chunk's id is \code{<base>\_c<i>}, where the base encodes aspect and entity, e.g.\
+\code{rmp\_<profid>\_teaching\_c0}, \code{rmp\_<profid>\_<COURSE>\_c2}, \code{course\_<COURSE>\_c1}.
+Metadata travels with every chunk and drives filtering at query time: \code{aspect}, \code{name},
+\code{prof\_id}, \code{department} (lower-cased), \code{course\_code}, numeric RMP fields, and
+\code{num\_ratings}.
+
+%==================================================================
+\section{Embedding and the Vector Store}
+%==================================================================
+
+\subsection{The embedding model}
+ProfTalk embeds text with \code{sentence-transformers/all-mpnet-base-v2}, an MPNet encoder
+($\sim\!110$M parameters) that maps text to $\mathbb{R}^{768}$. A document's vector is the
+attention-masked \emph{mean} of its token embeddings, followed by $L_2$ normalization. For tokens
+$t_1,\dots,t_L$ with contextual embeddings $\mathbf{h}_i$ and mask $m_i\in\{0,1\}$,
+\begin{equation}
+\mathbf{u} = \frac{\sum_{i=1}^{L} m_i\,\mathbf{h}_i}{\sum_{i=1}^{L} m_i}, \qquad
+\mathbf{e} = \frac{\mathbf{u}}{\lVert \mathbf{u}\rVert_2}, \qquad \lVert\mathbf{e}\rVert_2 = 1 .
+\end{equation}
+Normalization is requested explicitly (\code{normalize\_embeddings: True}) so that every stored and
+query vector is a unit vector. The model's maximum sequence length is $384$ word-pieces --- the
+constraint that motivates the chunking of Section~\ref{sec:chunking}.
+
+\subsection{Similarity}
+With unit vectors the cosine similarity reduces to a dot product, and squared Euclidean distance is
+a monotone decreasing function of it:
+\begin{equation}
+\cos(\mathbf{a},\mathbf{b}) = \frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\lVert\mathbf{b}\rVert}
+= \mathbf{a}\cdot\mathbf{b}, \qquad
+\lVert \mathbf{a}-\mathbf{b}\rVert_2^2 = 2\bigl(1 - \mathbf{a}\cdot\mathbf{b}\bigr).
+\end{equation}
+Chroma's HNSW index defaults to the $L_2$ metric; because all vectors are normalized, ranking by
+$L_2$ distance is identical to ranking by cosine similarity. Retrieval therefore returns the
+documents whose embeddings are most cosine-similar to the query embedding.
+
+\subsection{Approximate nearest-neighbor search (HNSW)}
+Chroma indexes vectors with a Hierarchical Navigable Small World (HNSW) graph. HNSW builds a
+multi-layer proximity graph in which upper layers are sparse ``express lanes'' and the base layer
+contains all points. A search greedily descends from an entry point, at each layer moving to the
+neighbor closest to the query until no improvement is found, then continues on the layer below.
+Query complexity is roughly $O(\log N)$ in the number of vectors $N$, versus $O(N)$ for exact
+search --- essential at $\sim\!19$k vectors and beyond. The search is \emph{approximate}: results
+can vary slightly between runs, which is why downstream evaluation thresholds carry margins.
+
+\subsection{Building the store}
+\code{build\_vector\_store} loads the CSVs, constructs all documents, removes any existing store,
+and adds documents to Chroma in batches of $500$. Professors in \code{excluded\_prof\_ids} (e.g.\
+non-faculty) are dropped both from the professor table and from the store. Identical \code{doc\_id}s
+are upserted, so the final collection count ($18{,}976$) is marginally below the number of
+constructed documents ($18{,}988$).
+
+%==================================================================
+\section{Query-Time Pipeline}
+%==================================================================
+
+A request to \code{POST /api/query} carries a single \code{query} string. The handler performs:
+intent classification, a deterministic course-code override, routing, retrieval, reranking, and
+synthesis.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm and 9mm]
+\node[box,fill=white] (q) {query};
+\node[llm,right=of q] (intent) {intent LLM\\$\to$ JSON};
+\node[proc,right=of intent] (ovr) {raw-code\\override};
+\node[dec,right=of ovr] (route) {route\\on \code{kind}};
+\draw[arr] (q)--(intent); \draw[arr](intent)--(ovr); \draw[arr](ovr)--(route);
+
+\node[proc,below=14mm of route,xshift=-30mm] (filt) {metadata-filtered\\similarity search};
+\node[proc,right=10mm of filt] (rr) {cross-encoder\\rerank (top 8)};
+\node[proc,right=10mm of rr] (rh) {prepend objective\\RMP ratings};
+\node[llm,right=10mm of rh] (syn) {synthesis LLM};
+\node[box,fill=white,below=8mm of rh] (out) {JSON: answer +\\professors[]};
+\draw[arr] (route) -- (filt);
+\draw[arr] (filt)--(rr); \draw[arr](rr)--(rh); \draw[arr](rh)--(syn);
+\draw[arr] (syn) |- (out);
+\end{tikzpicture}
+\caption{Online request flow. Deterministic handlers (ranking, lookup, comparison) may bypass or
+specialize the retrieval/rerank steps; all answer-producing paths end in synthesis.}
+\end{figure}
+
+\subsection{Intent classification}
+\code{\_extract\_intent} sends the query to Claude Haiku with a fixed system prompt instructing it
+to return \emph{only} JSON. The schema is summarized in Table~\ref{tab:intent}. A regex extracts the
+first \code{\{...\}} block; on any parse failure the system falls back to a generic
+\code{semantic} intent. The model is capped at $200$ output tokens.
+
+\begin{table}[h]
+\centering\small
+\caption{Intent JSON fields.}
+\label{tab:intent}
+\begin{tabular}{@{}lp{10.5cm}@{}}
+\toprule
+\textbf{field} & \textbf{meaning} \\
+\midrule
+\code{kind} & one of \code{semantic}, \code{ranking}, \code{lookup}, \code{disambig}, \code{comparison}, \code{off\_topic} \\
+\code{target} & \code{professors} or \code{courses} (governs ranking dispatch) \\
+\code{department} & lower-cased department, if stated \\
+\code{prof\_first\_name}, \code{prof\_last\_name} & extracted name tokens \\
+\code{course\_code} & normalized code, if mentioned \\
+\code{course\_prefix} & uppercase subject prefix (e.g.\ \code{COMPSCI}) for ranking scope \\
+\code{course\_level} & 1--4 if a year is named \\
+\code{semantic\_query} & query rewritten/expanded for embedding search \\
+\code{rank\_by} & \code{rating}, \code{difficulty}, or \code{count} \\
+\code{rank\_direction} & \code{top} or \code{bottom} \\
+\code{comparison\_profs} & list of names to compare \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Deterministic course-code override}
+Because the model occasionally mangles a bare code (e.g.\ it rewrote ``1za3'' as the nonexistent
+``LIFESCI 1Z03''), a regular expression extracts any literal code token from the \emph{raw} query.
+A token is trusted only if it resolves against the canonical code set; an uppercase subject prefix
+is captured when present so lower-case words are not mistaken for prefixes. When found, it overrides
+the model's \code{course\_code}.
+\begin{lstlisting}[caption={User-typed codes override the model's guess.},captionpos=b]
+_RAW_CODE_RE = re.compile(r'\b([A-Z]{2,9}\s+)?(\d[A-Za-z]{1,3}\d)\b')
+def raw_course_code(query, course_codes):
+    m = _RAW_CODE_RE.search(query)
+    if not m: return ""
+    raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
+    return raw if expand_partial_code(raw, course_codes) else ""
+\end{lstlisting}
+
+\subsection{Routing}
+Routing is a fixed cascade evaluated in order (Figure~\ref{fig:route}). The first matching rule
+dispatches to a handler.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=4.5mm and 7mm,every node/.style={font=\footnotesize}]
+\node[dec] (k1) {off\_topic?};
+\node[proc,right=14mm of k1] (h0) {canned refusal};
+\node[dec,below=of k1] (k2) {comparison?};
+\node[proc,right=14mm of k2] (hc) {\code{\_handle\_comparison}};
+\node[dec,below=of k2] (k3) {ranking \&\\no course\_code?};
+\node[proc,right=14mm of k3] (hr) {course/prof\\ranking handler};
+\node[dec,below=of k3] (k4) {lookup \&\\course\_code?};
+\node[proc,right=14mm of k4] (hl) {\code{\_handle\_lookup}};
+\node[dec,below=of k4] (k5) {full name in\\query text?};
+\node[proc,right=14mm of k5] (hs) {\code{\_handle\_single\_prof}};
+\node[dec,below=of k5] (k6) {name token\\matches a prof?};
+\node[proc,right=14mm of k6] (hs2) {single prof /\\disambiguation};
+\node[proc,below=of k6] (hsem) {\code{\_handle\_semantic}};
+\foreach \a/\b in {k1/k2,k2/k3,k3/k4,k4/k5,k5/k6,k6/hsem}{\draw[arr](\a)--node[left,font=\tiny]{no}(\b);}
+\foreach \a/\b in {k1/h0,k2/hc,k3/hr,k4/hl,k5/hs,k6/hs2}{\draw[arr](\a)--node[above,font=\tiny]{yes}(\b);}
+\end{tikzpicture}
+\caption{Routing cascade. ``Ranking'' further splits on \code{target} into course-ranking vs.\
+professor-ranking handlers.}
+\label{fig:route}
+\end{figure}
+
+Name resolution (the last two rules) matches each provided name token against \emph{both} the
+first-name and last-name columns, which repairs the common case where the classifier tags a first
+name (e.g.\ ``Wolfram'') as a last name. A unique match dispatches to the single-professor handler;
+multiple matches produce a disambiguation prompt.
+
+\subsection{Retrieval, reranking, and synthesis}
+\paragraph{Filtered retrieval.} Handlers call \code{similarity\_search(q, k, filter)}, where the
+filter is a Chroma metadata predicate, e.g.\
+\code{\{aspect: teaching, department: "computer science"\}}. Filtering before nearest-neighbor
+search restricts candidates to the relevant aspect/entity. If a department filter returns nothing
+(the model's department string need not exactly match the stored value), the handler drops the
+filter and retries unfiltered rather than failing.
+
+\paragraph{Cross-encoder reranking.} Bi-encoder retrieval is recall-oriented; precision is sharpened
+by a cross-encoder (\code{ms-marco-MiniLM-L-6-v2}) that jointly scores each
+$(\text{query}, \text{document})$ pair and reorders, keeping the top $8$:
+\begin{equation}
+\mathrm{score}(q,d) = f_{\theta}\bigl(\,[\,q \,;\, d\,]\,\bigr), \qquad
+\text{rerank} = \operatorname{arg\,top}_{8}\; \mathrm{score}(q,d_i).
+\end{equation}
+Unlike the bi-encoder, the cross-encoder attends jointly over query and document, so it captures
+fine-grained relevance the dot product misses, at higher per-pair cost (hence applied only to the
+$\le 30$ retrieved candidates).
+
+\paragraph{Synthesis.} \code{\_synthesize} builds the context as the reranked chunks joined by
+separators, \emph{prefixed} by an objective rating header computed from \code{professors.csv}:
+\begin{quote}\small\ttfamily
+Objective RMP ratings:\\
+Wolfram Kahl: 1.9/5.0 overall (155 ratings), difficulty 4.4/5.0, 20\% would take again
+\end{quote}
+The system prompt instructs the model to trust these numbers over the (frequently sarcastic) review
+prose, to name professors and course codes exactly, to weigh recency, and to stay under
+\code{synthesis\_max\_words} ($280$). The answer is generated by Claude Haiku. The endpoint returns
+the answer plus a deduplicated \code{professors} sidebar list.
+
+%==================================================================
+\section{Behavior by Prompt Type}
+%==================================================================
+
+This section enumerates what each class of prompt triggers. Table~\ref{tab:dispatch} maps example
+prompts to handlers; the subsections detail each.
+
+\begin{table}[h]
+\centering\small
+\caption{Representative prompts and the handler they reach.}
+\label{tab:dispatch}
+\begin{tabular}{@{}p{6.7cm}p{2.2cm}p{4.0cm}@{}}
+\toprule
+\textbf{Example prompt} & \textbf{kind} & \textbf{handler} \\
+\midrule
+``who explains clearly in CS?'' & semantic & \code{\_handle\_semantic} \\
+``is Emil good?'' / ``tell me about Janicki'' & semantic & \code{\_handle\_single\_prof} \\
+``what is 2lc3 like?'' & semantic & \code{\_handle\_course\_query} \\
+``easiest first-year CS courses'' & semantic & \code{\_handle\_year\_course\_query} \\
+``who teaches COMPSCI 2DM3?'' & lookup & \code{\_handle\_lookup} \\
+``is prof Chen good?'' & disambig & \code{\_disambig\_response} \\
+``best/worst prof in math'' & ranking & \code{\_handle\_ranking} \\
+``hardest courses in CS'' & ranking & \code{\_handle\_course\_ranking} \\
+``Kahl vs Janicki'' & comparison & \code{\_handle\_comparison} \\
+``how do I bake bread?'' & off\_topic & canned refusal \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Semantic (teaching qualities)}
+For ``who is patient with struggling students in math?'', retrieval filters to the \code{teaching}
+aspect (optionally a department), fetches \code{retrieval\_k}$=30$ chunks, reranks to $8$, and
+synthesizes. The sidebar lists up to $5$ distinct professors.
+
+\subsection{Course-specific}
+When a \code{course\_code} is present, \code{\_handle\_course\_query} expands the (possibly partial)
+code to canonical codes, then retrieves both \code{course\_info} and \code{course} chunks filtered
+to each code, and synthesizes a course-centric answer.
+
+\subsection{Year/level course}
+A \code{course\_level} without a specific code triggers \code{\_handle\_year\_course\_query}: it
+retrieves \code{course} chunks (optionally department-filtered), keeps only those whose code's
+numeric portion begins with the requested level, optionally ranks the implicated professors by
+difficulty, reranks, and synthesizes.
+
+\subsection{Lookup (who teaches X)}
+\code{\_handle\_lookup} expands the code and retrieves \code{course} chunks filtered to each code;
+the sidebar enumerates the distinct professors who teach it (up to $8$). This is the one path whose
+\emph{answer} is essentially a roster.
+
+\subsection{Single professor (named)}
+For a named professor, \code{\_handle\_single\_prof} retrieves up to $20$ chunks filtered to that
+exact \code{name}. It then composes the context from (i) the highest-volume \code{course} chunks
+(sorted by \code{num\_ratings}) and (ii) the reranked non-course chunks --- so the answer reflects
+both general teaching style and the professor's most-reviewed courses.
+
+\subsection{Disambiguation}
+If a name (typically a bare surname) matches multiple professors, the system returns a
+\code{disambig} response listing up to $5$ candidates (name, department, rating) rather than
+guessing. A follow-up naming the full professor then routes through the full-name rule.
+
+\subsection{Professor ranking}
+\label{sec:profrank}
+\code{\_handle\_ranking} operates on \code{professors.csv}, not the vector store. The candidate set
+is scoped by either an explicit \code{course\_prefix} (professors active in that subject within the
+recency window) or a department substring, optionally filtered to professors with
+$\ge$\code{min\_level\_reviews} reviews at a given level. It then sorts:
+\begin{equation}
+\text{rank} =
+\begin{cases}
+\text{by } \text{\code{rmp\_avg\_difficulty}}, & \text{\code{rank\_by}}=\text{difficulty}\\
+\text{by } \text{\code{rmp\_num\_ratings}}, & \text{\code{rank\_by}}=\text{count}\\
+\text{by } \text{\code{rmp\_avg\_rating}}, & \text{otherwise}
+\end{cases}
+\end{equation}
+with direction set by \code{rank\_direction}, and (for rating/difficulty) a floor of
+\code{ranking\_min\_reviews}$=15$ ratings to exclude noise. A few \code{teaching} chunks per ranked
+professor are retrieved to let synthesis add color; the structured sidebar is authoritative.
+
+\subsection{Course ranking}
+\label{sec:courserank}
+``Hardest/easiest courses'' routes to \code{\_handle\_course\_ranking}, which aggregates
+\code{reviews.csv} (within the recency window, scoped by prefix/department/level) per course:
+\begin{align}
+\text{difficulty}_c &= \overline{\text{\code{difficulty\_rating}}}, \quad
+\text{clarity}_c = \overline{\text{\code{clarity\_rating}}}, \\
+\text{regret}_c &= \begin{cases} 0.5, & |\{\text{valid retake}\}| < \tau\\[2pt]
+\dfrac{|\{\text{would\_take\_again}=0\}|}{|\{\text{valid}\}|}, & \text{otherwise}\end{cases}
+\end{align}
+with retake floor $\tau=\text{\code{course\_rank\_min\_retake}}=3$. Each dimension is min--max normalized
+across the candidate set,
+\begin{equation}
+\widetilde{x}_c = \frac{x_c - \min_{c'} x_{c'}}{\max_{c'} x_{c'} - \min_{c'} x_{c'} + \varepsilon},
+\end{equation}
+and combined into a single hardness score with weights
+$(w_d,w_c,w_r)=(0.5,0.25,0.25)$:
+\begin{equation}
+\mathrm{score}_c = w_d\,\widetilde{\text{difficulty}}_c
++ w_c\,\bigl(1-\widetilde{\text{clarity}}_c\bigr)
++ w_r\,\widetilde{\text{regret}}_c .
+\end{equation}
+Courses are then sorted (descending for ``hardest''), and representative \code{course\_info} and
+\code{course} chunks for the top results feed synthesis, which is steered by a hint to lead with the
+course code and title.
+
+\subsection{Comparison}
+\code{\_handle\_comparison} resolves the (first two) named professors, retrieves \code{teaching},
+\code{grading}, and \code{course} chunks for each, and synthesizes a head-to-head with a structured
+recommendation. If a course was named, the handler checks \code{reviews.csv} to see which
+professors actually have reviews for it and \emph{instructs the model not to recommend a professor
+for a course they do not teach} --- instead pointing to courses they do teach. (Comparisons of
+three or more professors currently consider only the first two; see Section~\ref{sec:limits}.)
+
+\subsection{Off-topic}
+Anything unrelated to McMaster professors/courses returns a fixed refusal without calling
+retrieval or synthesis.
+
+\paragraph{Worked trace: ``is 1za3 hard?''}
+(1) Intent returns \code{semantic}, \code{target=courses}; it may mis-normalize the code. (2) The
+raw-code override extracts \code{1ZA3} from the literal query and overwrites \code{course\_code}.
+(3) Routing reaches \code{\_handle\_semantic}, which, seeing a code, calls
+\code{\_handle\_course\_query}. (4) \code{1ZA3} expands to \code{[MATH 1ZA3, FRENCH 1ZA3]};
+\code{course\_info}/\code{course} chunks for both are retrieved, but \code{MATH 1ZA3} dominates by
+review volume. (5) Synthesis returns a course-centric, per-instructor difficulty answer.
+
+%==================================================================
+\section{Auxiliary Computations}
+%==================================================================
+
+\subsection{Duplicate-professor merging}
+Cross-listed professors sometimes appear as two RMP profiles sharing a full name. At load time these
+are merged: the profile with more ratings keeps its identity and department, rating counts are
+summed, and score columns are combined as a rating-count-weighted average:
+\begin{equation}
+\bar{x} = \frac{\sum_p n_p\,x_p}{\sum_p n_p}, \qquad n_p=\text{\code{rmp\_num\_ratings} of profile } p.
+\end{equation}
+
+\subsection{Department$\to$prefix map}
+To scope department rankings to the right course prefixes, a map is built from reviews: a subject
+prefix is ``owned'' by a department if more than \code{dept\_prefix\_threshold}$=0.75$ of that
+prefix's reviews come from professors in that department,
+\begin{equation}
+\frac{\bigl|\{\text{reviews of prefix } p \text{ by dept } d\}\bigr|}{\bigl|\{\text{reviews of prefix } p\}\bigr|} > 0.75
+\;\Rightarrow\; p \in \mathrm{prefixes}(d).
+\end{equation}
+
+%==================================================================
+\section{Evaluation and Quality}
+%==================================================================
+
+A three-layer pytest suite guards the pipeline; a plain \code{pytest} run executes only the fast,
+free unit layer, while heavier layers are opt-in via flags.
+
+\begin{table}[h]
+\centering\small
+\caption{Test layers and gating.}
+\begin{tabular}{@{}lp{6.4cm}p{3.6cm}@{}}
+\toprule
+\textbf{layer} & \textbf{what it checks} & \textbf{gate} \\
+\midrule
+unit & pure logic: code expansion, name resolution, merge, ranking math, metrics & default (CI) \\
+retrieval & golden recall, review-findability, embedding-budget guard & \code{--run-retrieval} \\
+intent & classifier \code{kind}/\code{target} accuracy (calls the API) & \code{--run-intent} \\
+smoke & end-to-end shape against a live server & \code{--run-smoke} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Metrics.} Retrieval is scored with recall@$k$ and mean reciprocal rank,
+\begin{equation}
+\mathrm{recall}@k = \frac{1}{|Q|}\sum_{q}\mathbf{1}\!\left[e_q \in \mathrm{top}_k(q)\right],\qquad
+\mathrm{MRR} = \frac{1}{|Q|}\sum_{q}\frac{1}{\mathrm{rank}(e_q)},
+\end{equation}
+where $e_q$ is the expected entity. The chunking fix is also guarded directly by asserting that
+$\le 2\%$ of sampled stored documents exceed $384$ tokens (observed: $0/826$). Golden-set recall is
+$1.00$; the review-to-professor findability metric rose from $0.287$ (truncated store) to $0.333$
+(chunked store); intent \code{kind} accuracy is $0.89$ and \code{target} accuracy $1.00$.
+
+%==================================================================
+\section{Deployment and Infrastructure}
+%==================================================================
+
+\subsection{Container image}
+A multi-stage Dockerfile builds the React frontend with pnpm, then copies the compiled
+\code{dist} into a slim Python image alongside \code{api/} and \code{pipeline/}; the container runs
+\code{uvicorn api.main:app}. Notably, \code{data/} is in \code{.dockerignore} --- \textbf{the image
+contains code, never data}.
+
+\subsection{Continuous deployment}
+On every push to \code{main}, a GitHub Actions workflow logs in to the GitHub Container Registry
+(GHCR), sets up Buildx, builds and pushes \code{ghcr.io/.../proftalk:latest} (with a registry build
+cache), and then SSHes to the VPS to \code{docker compose pull \&\& up -d}.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=5mm and 8mm,every node/.style={font=\footnotesize}]
+\node[proc] (push) {push to main};
+\node[proc,right=of push] (build) {buildx build};
+\node[store,right=of build] (ghcr) {GHCR\\:latest};
+\node[proc,right=of ghcr] (ssh) {SSH deploy};
+\node[store,right=of ssh] (srv) {VPS\\compose up};
+\draw[arr](push)--(build);\draw[arr](build)--(ghcr);\draw[arr](ghcr)--(ssh);\draw[arr](ssh)--(srv);
+\end{tikzpicture}
+\caption{CI/CD: build $\to$ push image $\to$ remote compose pull/up.}
+\end{figure}
+
+\subsection{The code/data split}
+On the server, \code{docker-compose.yml} mounts the data directory and configuration as volumes:
+\begin{lstlisting}[language=bash,caption={Server volume mounts.},captionpos=b]
+volumes:
+  - /opt/proftalk/data:/app/data            # vector store + CSV artifacts (server-side)
+  - /opt/proftalk/settings.yaml:/app/settings.yaml:ro
+  - /opt/proftalk/.env:/app/.env:ro          # ANTHROPIC_API_KEY
+\end{lstlisting}
+The application binds to \code{127.0.0.1:8001} (behind a reverse proxy). Because the vector store
+lives in a host volume and is excluded from the image, \textbf{CI deploys code but never data}:
+re-embedding must be shipped separately (e.g.\ \code{rsync} of \code{data/vector\_db} followed by a
+container restart). This is the single most important operational caveat --- a code deploy will not
+refresh the embeddings.
+
+%==================================================================
+\section{Configuration Reference}
+%==================================================================
+
+All tunables live in \code{settings.yaml} and are read at import time. Table~\ref{tab:settings}
+lists the most consequential.
+
+\begin{longtable}{@{}lp{2.0cm}p{7.4cm}@{}}
+\caption{Selected configuration parameters.}\label{tab:settings}\\
+\toprule
+\textbf{key} & \textbf{value} & \textbf{role} \\
+\midrule
+\endfirsthead
+\toprule \textbf{key} & \textbf{value} & \textbf{role} \\ \midrule \endhead
+\code{embedding\_model} & all-mpnet-base-v2 & bi-encoder, 768-dim, 384-token window \\
+\code{reranker\_model} & ms-marco-MiniLM-L-6-v2 & cross-encoder reranker \\
+\code{intent\_model} / \code{synthesis\_model} & claude-haiku & classification / answer generation \\
+\code{chunk\_max\_tokens} & 350 & per-chunk embedding budget \\
+\code{retrieval\_k} & 30 & candidates fetched before rerank \\
+\code{rerank\_top\_n} & 8 & chunks kept after rerank \\
+\code{teaching/grading/course\_info\_sample\_n} & 30 & reviews sampled per pro\-fessor/course doc \\
+\code{prof\_course\_sample\_n} & 20 & reviews sampled per prof$\times$course doc \\
+\code{recency\_years} & 5 & recency window for sampling and ranking \\
+\code{ranking\_min\_reviews} & 15 & rating floor for professor ranking \\
+\code{min\_course\_reviews} & 2 & review floor for course ranking \\
+\code{dept\_prefix\_threshold} & 0.75 & ownership threshold for dept$\to$prefix \\
+\code{course\_rank\_*\_w} & 0.5/0.25/0.25 & difficulty / clarity / regret weights \\
+\code{synthesis\_max\_words} & 280 & answer length cap \\
+\code{disambig\_max\_options} & 5 & candidates shown on ambiguity \\
+\bottomrule
+\end{longtable}
+
+%==================================================================
+\section{Known Limitations}
+%==================================================================
+\label{sec:limits}
+\begin{itemize}[nosep]
+  \item \textbf{Unresolved course codes.} $\sim\!36\%$ of reviews carry no canonical code and are
+  invisible to course-specific retrieval (Section~\ref{sec:codenorm}).
+  \item \textbf{Three-way comparisons.} \code{\_handle\_comparison} considers only the first two
+  named professors.
+  \item \textbf{Generic-review ceiling.} Many reviews are non-discriminative (``great prof''), which
+  caps the review-to-professor findability metric and limits how much chunking can improve it.
+  \item \textbf{Approximate retrieval.} HNSW results vary slightly run-to-run; evaluation thresholds
+  therefore carry margins.
+  \item \textbf{Operational.} Re-embedding is not shipped by CI and must be deployed to the server's
+  data volume manually.
+\end{itemize}
+
+\section*{Appendix: Glossary}
+\noindent\begin{tabular}{@{}lp{11.3cm}@{}}
+RAG & Retrieval-Augmented Generation: condition an LLM on retrieved documents. \\
+bi-encoder & encodes query and document independently; fast, enables ANN search. \\
+cross-encoder & jointly encodes (query, document); slow but precise; used to rerank. \\
+HNSW & Hierarchical Navigable Small World graph for approximate nearest-neighbor search. \\
+aspect & a document's role: \code{teaching}, \code{grading}, \code{course}, \code{course\_info}. \\
+chunk & a budget-sized slice of a document; the unit that is embedded and retrieved. \\
+\end{tabular}
+
+\end{document}

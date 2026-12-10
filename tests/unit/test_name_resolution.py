@@ -62,6 +62,18 @@ def test_ambiguous_last_name_broken_by_course():
     assert row["prof_id"] == "2"
 
 
+def test_ambiguous_last_name_broken_by_course_prefix_fallback():
+    # Neither Smith has a review for this EXACT course code, but only one teaches
+    # anything under its prefix — the narrowing should fall back to the prefix.
+    reviews = pd.DataFrame([
+        {"prof_id": "2", "course_code": "PHYSICS 3X03", "_prefix": "PHYSICS"},
+    ])
+    row = resolve_prof_name("Smith", TWO_SMITHS, _full_map(TWO_SMITHS), reviews, 5,
+                            course_code="PHYSICS 9Z99")
+    assert isinstance(row, pd.Series)
+    assert row["prof_id"] == "2"
+
+
 def test_disambig_caps_options():
     many = _profs([
         {"prof_id": str(i), "first_name": f"P{i}", "last_name": "Lee",

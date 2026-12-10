@@ -68,3 +68,18 @@
 - query: "is 1za3 hard?"
   kind: semantic
   target: courses
+# regression case for the compsci-4ml3 fix (lowercase prefix must not be dropped)
+- query: "how hard is compsci 4ml3"
+  kind: semantic
+  target: courses
+# previously-missing kind coverage: stats, department ranking
+- query: "what is the average professor rating in computer science?"
+  kind: stats
+- query: "how many professors are there in math?"
+  kind: stats
+- query: "which department has the best professors?"
+  kind: ranking
+  target: departments
+- query: "which faculty has the worst professors?"
+  kind: ranking
+  target: departments

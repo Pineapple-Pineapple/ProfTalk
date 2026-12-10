@@ -56,6 +56,10 @@ _embeddings = HuggingFaceEmbeddings(
     encode_kwargs={"normalize_embeddings": True},
 )
 _db = Chroma(persist_directory=str(VECTOR_DB_DIR), embedding_function=_embeddings)
+if _settings.get("retrieval_mode", "hybrid") == "hybrid":
+    # Dense + BM25 keyword search fused with RRF; same similarity_search API (see bench/README.md).
+    from api.hybrid import HybridStore
+    _db = HybridStore(_db, fetch_k=int(_settings.get("retrieval_k", 30)))
 _professors = pd.read_csv(ARTIFACTS_DIR / "professors.csv")
 _excluded_prof_ids: set[str] = set(_settings.get("excluded_prof_ids") or [])
 if _excluded_prof_ids:
@@ -175,9 +179,38 @@ class QueryRequest(BaseModel):
     query: str
 
 
+QUERY_MODE = _settings.get("query_mode", "classic")  # "agent": tool-use agent (api/agent.py), else classic
+_agent_instance = None
+
+
+def _agent():
+    """Built on first use: SQL tables over the same data the classic pipeline loaded."""
+    global _agent_instance
+    if _agent_instance is None:
+        from api.agent import Agent, build_database
+        con = build_database(_professors, pd.read_csv(ARTIFACTS_DIR / "professors.csv"), _reviews_df,
+                             _courses, RECENCY_YEARS)
+        _agent_instance = Agent(
+            con=con, store=_db, rerank=_rerank, professors=_professors, client=_client,
+            resolve_name=lambda first, last: logic.resolve_named_prof(
+                first, last, _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS),
+            model=_settings.get("agent_model", "claude-opus-5-5"),
+            effort=_settings.get("agent_effort", "medium"),
+            min_reviews=RANKING_MIN_REVIEWS, recency_years=RECENCY_YEARS, max_words=SYNTHESIS_MAX_WORDS,
+        )
+    return _agent_instance
+
+
 @router.post("/query")
 async def query(req: QueryRequest):
     log.info("query: %s", req.query)
+    if QUERY_MODE == "agent":
+        try:
+            r = _agent().answer(req.query)
+            log.info("agent: %d tool calls, %.1fs, usage %s", len(r.tool_calls), r.seconds, r.usage)
+            return {"kind": "agent", "answer": r.answer, "professors": r.professors}
+        except Exception:
+            log.exception("agent failed; falling back to the classic pipeline")
     intent = _extract_intent(req.query)
     kind = intent.get("kind") or "semantic"
     log.info("intent: kind=%s target=%s dept=%s prefix=%s prof=%s course=%s level=%s rank=%s/%s",
@@ -263,6 +296,15 @@ def _rerank(query: str, docs: list, top_n: int) -> list:
     return [doc for _, doc in sorted(zip(scores, docs), key=lambda x: x[0], reverse=True)[:top_n]]
 
 
+def _first_text(msg) -> str:
+    """First text block's text, skipping any leading thinking blocks (present when
+    the model runs with thinking enabled, e.g. Sonnet)."""
+    for block in msg.content:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    return ""
+
+
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
         model=INTENT_MODEL,
@@ -270,7 +312,7 @@ def _extract_intent(query: str) -> dict:
         system=INTENT_SYSTEM,
         messages=[{"role": "user", "content": query}],
     )
-    text = msg.content[0].text.strip()
+    text = _first_text(msg).strip()
     m = re.search(r'\{.*\}', text, re.DOTALL)
     if m:
         text = m.group(0)
@@ -806,7 +848,7 @@ def _synthesize(query: str, context: str, docs=None, hint: str = None) -> str:
         system=system,
         messages=[{"role": "user", "content": f"Question: {query}\n\nContext:\n{context}"}],
     )
-    return msg.content[0].text
+    return _first_text(msg)
 
 
 def _unique_profs(docs, limit: int, dept: str = None) -> list[dict]:

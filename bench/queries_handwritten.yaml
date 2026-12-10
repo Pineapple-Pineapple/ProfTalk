@@ -1,0 +1,65 @@
+# Hand-written retrieval queries, from reading real reviews of randomly sampled professors.
+#
+# Sampling: random.Random(42) over data/raw (May 2026 scrape), 9 professors with >= 60 ratings, 6 with
+# 15-40, and 9 with 2-6. For each professor, queries were written after reading a sample of their reviews:
+#
+#   named       how a student would actually ask: last names, misspellings, nicknames, informal course codes
+#   paraphrase  NO name: a distinctive detail from the reviews, reworded in my own words (never copied),
+#               so keyword overlap with the review text is limited. This is the semantic test.
+#
+# A query is a hit if a chunk belonging to any listed prof_id is retrieved.
+# tier: many (>= 60 ratings) / medium (15-40) / few (2-6)
+
+# ---------------- many ratings ----------------
+- {prof: Lia Bronsard, tier: many, kind: named, query: "is bronsard good for calc", expect: [VGVhY2hlci0yMjE1MTM=]}
+- {prof: Lia Bronsard, tier: many, kind: paraphrase, query: "math prof who will rewrite her board work if you can't read her handwriting", expect: [VGVhY2hlci0yMjE1MTM=]}
+- {prof: Ryan Leduc, tier: many, kind: named, query: "leduc software eng reviews", expect: [VGVhY2hlci00NTY0NQ==, VGVhY2hlci0yMjAyOTY1]}
+- {prof: Ryan Leduc, tier: many, kind: paraphrase, query: "SE prof who never finishes the lecture slides and recycles the same assignments and exams every couple years", expect: [VGVhY2hlci00NTY0NQ==]}
+- {prof: Ian Dworkin, tier: many, kind: named, query: "dworkin bio 2c03 how bad is it", expect: [VGVhY2hlci0yMjAxOTM4]}
+- {prof: Ian Dworkin, tier: many, kind: paraphrase, query: "genetics prof whose practice quizzes are way easier than the real tests", expect: [VGVhY2hlci0yMjAxOTM4]}
+- {prof: Linda Stockton, tier: many, kind: named, query: "is stockton fair in comm 4sa3", expect: [VGVhY2hlci0xNjkyNjE=]}
+- {prof: Linda Stockton, tier: many, kind: paraphrase, query: "business prof with industry experience who keeps saying we're future managers and talks about her family in class", expect: [VGVhY2hlci0xNjkyNjE=]}
+- {prof: Geraldine Voros, tier: many, kind: named, query: "geraldine voros womens studies", expect: [VGVhY2hlci0yMTc1MA==]}
+- {prof: Geraldine Voros, tier: many, kind: paraphrase, query: "social sciences prof who tells a lot of stories and is super strict about catching plagiarism", expect: [VGVhY2hlci0yMTc1MA==]}
+- {prof: Teal McAteer, tier: many, kind: named, query: "mcateer commerce 1ba3", expect: [VGVhY2hlci0xMDc3NTI1]}
+- {prof: Teal McAteer, tier: many, kind: paraphrase, query: "commerce lecturer so good at 8am that nobody packs up early, made people want to go into consulting", expect: [VGVhY2hlci0xMDc3NTI1]}
+- {prof: Lydia Chen, tier: many, kind: named, query: "lydia chen chem 1a03 any good", expect: [VGVhY2hlci0yMjAyNDM5]}
+- {prof: Lydia Chen, tier: many, kind: paraphrase, query: "first year chemistry prof who makes chem less discouraging and actually cares about student concerns", expect: [VGVhY2hlci0yMjAyNDM5]}
+- {prof: Michael Mercier, tier: many, kind: named, query: "mercier geog 1ha3", expect: [VGVhY2hlci00MzYyNzU=, VGVhY2hlci0yNzU0ODQ1]}
+- {prof: Michael Mercier, tier: many, kind: paraphrase, query: "environment and society prof who makes you buy his own expensive textbook because the quizzes are random facts from it", expect: [VGVhY2hlci00MzYyNzU=]}
+- {prof: Erin Clements, tier: many, kind: named, query: "clements math 1ls3 life sci", expect: [VGVhY2hlci04NzU1MTA=]}
+- {prof: Erin Clements, tier: many, kind: paraphrase, query: "laid back funny math prof for life sci whose tests are tough but fair", expect: [VGVhY2hlci04NzU1MTA=]}
+
+# ---------------- medium ----------------
+- {prof: Xun Li, tier: medium, kind: named, query: "xun li ece 3ej4", expect: [VGVhY2hlci0xOTAxODg=, VGVhY2hlci0yNjA4OTgz]}
+- {prof: Xun Li, tier: medium, kind: paraphrase, query: "electronics prof who gives hard assignments but lots of help and extensions, final is just long", expect: [VGVhY2hlci0xOTAxODg=]}
+- {prof: Tommy Wu, tier: medium, kind: named, query: "tommy wu labour studies", expect: [VGVhY2hlci0yNjA4NTAx]}
+- {prof: Tommy Wu, tier: medium, kind: paraphrase, query: "theory course prof who expects you to do the readings and participate, really cared during covid", expect: [VGVhY2hlci0yNjA4NTAx]}
+- {prof: Stephen Svenson, tier: medium, kind: named, query: "svenson cmst", expect: [VGVhY2hlci00NjAyMzk=]}
+- {prof: Stephen Svenson, tier: medium, kind: paraphrase, query: "communication theory prof who makes an early morning class bearable with good examples", expect: [VGVhY2hlci00NjAyMzk=]}
+- {prof: Nicoleta Ladanyi, tier: medium, kind: named, query: "ladanyi eng 1ph3", expect: [VGVhY2hlci0yNjA3NTI4]}
+- {prof: Nicoleta Ladanyi, tier: medium, kind: paraphrase, query: "first year engineering prof who bans laptops and ipads in lecture", expect: [VGVhY2hlci0yNjA3NTI4]}
+- {prof: David Brock, tier: medium, kind: named, query: "dr brock chemistry", expect: [VGVhY2hlci0xNzQ4MTE4]}
+- {prof: David Brock, tier: medium, kind: paraphrase, query: "chem prof who talks fast but is hilarious and makes you love chemistry", expect: [VGVhY2hlci0xNzQ4MTE4]}
+- {prof: Xiaolin Wu, tier: medium, kind: named, query: "xiaolin wu compeng 3sk3", expect: [VGVhY2hlci0xODcyNzU0]}
+- {prof: Xiaolin Wu, tier: medium, kind: paraphrase, query: "computer engineering prof who never answers emails and gives super vague projects", expect: [VGVhY2hlci0xODcyNzU0]}
+
+# ---------------- few ratings ----------------
+- {prof: Christopher Swartz, tier: few, kind: named, query: "swartz chem eng 3p04", expect: [VGVhY2hlci0xOTkwMzY1]}
+- {prof: Christopher Swartz, tier: few, kind: paraphrase, query: "math heavy chemical engineering course where the midterm follows the assignments but the exam is too long", expect: [VGVhY2hlci0xOTkwMzY1]}
+- {prof: Kursat Sozzer, tier: few, kind: named, query: "kursat sozer linear algebra", expect: [VGVhY2hlci0yOTMyODE3]}
+- {prof: Kursat Sozzer, tier: few, kind: paraphrase, query: "linear algebra prof who connects abstract ideas to everyday life and checks in on how students are doing", expect: [VGVhY2hlci0yOTMyODE3]}
+- {prof: Antonio Dos Santos, tier: few, kind: named, query: "dos santos philosophy", expect: [VGVhY2hlci0yMjgwNjMx]}
+- {prof: Antonio Dos Santos, tier: few, kind: paraphrase, query: "humanities prof who looks like the guy from the office", expect: [VGVhY2hlci0yMjgwNjMx]}
+- {prof: Kjetil Ask, tier: few, kind: named, query: "kjetil ask hthsci", expect: [VGVhY2hlci0xOTA0MDY1]}
+- {prof: Kjetil Ask, tier: few, kind: paraphrase, query: "health sci prof who loves course design and student feedback, lets you build projects you care about", expect: [VGVhY2hlci0xOTA0MDY1]}
+- {prof: Maksud Alam, tier: few, kind: named, query: "alam 4c03", expect: [VGVhY2hlci0yOTg3MzU4]}
+- {prof: Maksud Alam, tier: few, kind: paraphrase, query: "4th year software course taught by an ECE prof where you memorize a huge textbook and only get a one sided cheat sheet", expect: [VGVhY2hlci0yOTg3MzU4]}
+- {prof: Jessica Jurgutis, tier: few, kind: named, query: "jurgutis soc sci", expect: [VGVhY2hlci0yNDU2ODc1]}
+- {prof: Jessica Jurgutis, tier: few, kind: paraphrase, query: "prof for a course on prisons and punishment who gives great feedback on essays", expect: [VGVhY2hlci0yNDU2ODc1]}
+- {prof: Rebecca Seles, tier: few, kind: named, query: "seles indigenous studies", expect: [VGVhY2hlci0zMDk3NDU4]}
+- {prof: Rebecca Seles, tier: few, kind: paraphrase, query: "intro course with lots of guest speakers and hands on activities where participation counts", expect: [VGVhY2hlci0zMDk3NDU4]}
+- {prof: Mehmet Akgul, tier: few, kind: named, query: "akgul 2ka3", expect: [VGVhY2hlci0yODMyMjk5]}
+- {prof: Mehmet Akgul, tier: few, kind: paraphrase, query: "prof who took over the second half of the IS course and was much fairer than the first prof", expect: [VGVhY2hlci0yODMyMjk5]}
+- {prof: Amer Samarah, tier: few, kind: named, query: "samarah se 2da4", expect: [VGVhY2hlci0xMjAxNDQ5]}
+- {prof: Amer Samarah, tier: few, kind: paraphrase, query: "software prof who is just alright but bumps marks up at the end", expect: [VGVhY2hlci0xMjAxNDQ5]}

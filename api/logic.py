@@ -11,28 +11,54 @@ import pandas as pd
 
 # McMaster codes are <digit><letter><alnum>(<alnum>)<digit>, e.g. 2C03, 1A03, 2LC3, 1ZA3.
 # Requiring a letter in position 2 avoids matching bare years like "2024".
-_RAW_CODE_RE = re.compile(r'\b([A-Z]{2,9}\s+)?(\d[A-Za-z][A-Za-z0-9]{1,2}\d)\b')
+_RAW_CODE_RE = re.compile(r'\b([A-Za-z]{2,9}\s+)?(\d[A-Za-z][A-Za-z0-9]{1,2}\d)\b')
+
+
+def _known_prefixes(course_codes: set[str]) -> set[str]:
+    return {c.split(" ", 1)[0] for c in course_codes if " " in c}
+
+
+def _captured_prefix(group: str | None, course_codes: set[str]) -> str:
+    """Uppercase the captured prefix token only if it's a real course-code prefix.
+    Case-insensitive on purpose (most users type "compsci", not "COMPSCI") but still
+    rejects stray words ("is", "hardest") that happen to be letters, since those never
+    match a real prefix."""
+    token = (group or "").strip().upper()
+    return token if token in _known_prefixes(course_codes) else ""
 
 
 def raw_course_code(query: str, course_codes: set[str]) -> str:
-    """Pull a course-code token straight from the user's text (e.g. '2lc3', 'COMPSCI 2DM3').
-    The intent model sometimes mangles bare codes (e.g. '1za3' -> 'LIFESCI 1Z03'); the
-    literal input is authoritative. Returns "" unless the token resolves to a real course.
-    An uppercase prefix is only captured when present, so lowercase words aren't grabbed."""
+    """Pull a course-code token straight from the user's text (e.g. '2lc3', 'COMPSCI 2DM3',
+    'compsci 2dm3'). The intent model sometimes mangles bare codes (e.g. '1za3' ->
+    'LIFESCI 1Z03'); the literal input is authoritative.
+
+    A prefix is kept (case-insensitively) only when it's a real course-code prefix, so a
+    department typed lowercase isn't lost but stray words aren't grabbed either — this
+    matters because a bare suffix can be ambiguous across departments (e.g. 4ML3 exists
+    under COMPSCI, MATLS, and ENGLISH).
+
+    Returns "" only when no code-shaped token is present at all. A code-shaped token that
+    matches no real course is still returned as-is (tagged "unresolved" by virtue of
+    `expand_partial_code` on it coming back empty) rather than nulled out — callers can
+    then give an honest "no data for X" answer instead of silently losing the fact that a
+    course was named."""
     m = _RAW_CODE_RE.search(query)
     if not m:
         return ""
-    raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
-    return raw if expand_partial_code(raw, course_codes) else ""
+    prefix = _captured_prefix(m.group(1), course_codes)
+    return f"{prefix} {m.group(2).upper()}".strip()
 
 
 def raw_course_codes(query: str, course_codes: set[str]) -> list[str]:
     """Every course-code token in the text that resolves to a real course, canonicalized
-    and de-duplicated in order. Used to detect course-vs-course comparison queries."""
+    and de-duplicated in order. Used to detect course-vs-course comparison queries — unlike
+    `raw_course_code`, unresolved tokens are dropped here since a comparison needs real
+    courses on both sides."""
     seen: set[str] = set()
     out: list[str] = []
     for m in _RAW_CODE_RE.finditer(query):
-        raw = f"{(m.group(1) or '').strip()} {m.group(2).upper()}".strip()
+        prefix = _captured_prefix(m.group(1), course_codes)
+        raw = f"{prefix} {m.group(2).upper()}".strip()
         expanded = expand_partial_code(raw, course_codes)
         if expanded and expanded[0] not in seen:
             seen.add(expanded[0])

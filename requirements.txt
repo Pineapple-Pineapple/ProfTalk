@@ -14,3 +14,4 @@ pyyaml
 tqdm
 pandas
 beautifulsoup4
+duckdb
