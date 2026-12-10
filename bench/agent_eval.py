@@ -19,8 +19,13 @@ import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "bench" / "results"
-# Claude Opus 5.5 list prices, $ per million tokens (cache writes are 1.25x input)
-PRICE = {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0}
+# List prices, $ per million tokens (5-minute cache writes are 1.25x input). Haiku 5.5: prompts <= 100K tokens.
+PRICES = {
+    "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+}
+PRICE = PRICES["claude-opus-5-5"]
 
 
 def load():
@@ -140,6 +145,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", help="comma-separated 1-based question numbers")
     ap.add_argument("--no-classic", action="store_true")
+    ap.add_argument("--model", help="agent model (default: settings.yaml agent_model); results go to agent_eval_<model>.json")
+    ap.add_argument("--effort", help="agent effort (default: settings.yaml agent_effort)")
     args = ap.parse_args()
 
     from dotenv import load_dotenv
@@ -147,13 +154,21 @@ def main():
     import api.query as q
     profs, rv = load()
     qs = questions(profs, rv)
+    agent = q._agent()
+    if args.model:
+        agent.model = args.model
+        agent.fallbacks = agent.fallbacks and not args.model.startswith("claude-haiku")
+    if args.effort:
+        agent.effort = args.effort
+    global PRICE
+    PRICE = PRICES[agent.model]
     pick = [int(i) for i in args.only.split(",")] if args.only else range(1, len(qs) + 1)
 
     rows = []
     for i in pick:
         question, kind, expected, *tol = qs[i - 1]
         tol = tol[0] if tol else 0
-        r = q._agent().answer(question)
+        r = agent.answer(question)
         row = {"id": i, "question": question, "expected": sorted(map(str, expected)) if isinstance(expected, set) else expected,
                "agent_pass": grade(r.answer, kind, expected, tol), "agent_answer": r.answer,
                "agent_tools": [c["tool"] for c in r.tool_calls], "agent_seconds": r.seconds,
@@ -171,7 +186,7 @@ def main():
               + f" | {row['agent_seconds']}s ${row['agent_cost']} | expected {row['expected']}", flush=True)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    path = OUT / "agent_eval.json"
+    path = OUT / ("agent_eval.json" if not args.model else f"agent_eval_{args.model}.json")
     if args.only and path.exists():
         old = [r for r in json.loads(path.read_text()) if r["id"] not in set(pick)]
         rows = sorted(old + rows, key=lambda r: r["id"])

@@ -305,10 +305,17 @@ def _first_text(msg) -> str:
     return ""
 
 
+def _no_thinking(model: str) -> dict:
+    """Haiku 5.x thinks by default, which can use up the small max_tokens of the intent and
+    synthesis calls before any text is written; those calls don't need it."""
+    return {"thinking": {"type": "disabled"}} if model.startswith("claude-haiku-5") else {}
+
+
 def _extract_intent(query: str) -> dict:
     msg = _client.messages.create(
         model=INTENT_MODEL,
         max_tokens=INTENT_MAX_TOKENS,
+        **_no_thinking(INTENT_MODEL),
         system=INTENT_SYSTEM,
         messages=[{"role": "user", "content": query}],
     )
@@ -845,6 +852,7 @@ def _synthesize(query: str, context: str, docs=None, hint: str = None) -> str:
     msg = _client.messages.create(
         model=SYNTHESIS_MODEL,
         max_tokens=SYNTHESIS_MAX_TOKENS,
+        **_no_thinking(SYNTHESIS_MODEL),
         system=system,
         messages=[{"role": "user", "content": f"Question: {query}\n\nContext:\n{context}"}],
     )

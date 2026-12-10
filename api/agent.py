@@ -289,7 +289,9 @@ class Agent:
                  recency_years: int = 5, max_words: int = 180, fallbacks: bool = True):
         self.con, self.store, self.rerank, self.resolve_name = con, store, rerank, resolve_name
         self.client = client or anthropic.Anthropic()
-        self.model, self.effort, self.fallbacks = model, effort, fallbacks
+        # Haiku has no server-side fallback, so the beta is only requested for the larger models
+        self.model, self.effort = model, effort
+        self.fallbacks = fallbacks and not model.startswith("claude-haiku")
         self.profs = professors.assign(prof_id=professors["prof_id"].astype(str))
         self.profs = self.profs.assign(name=self.profs["first_name"].str.strip() + " " + self.profs["last_name"].str.strip())
         self.min_reviews, self.recency_years, self.max_words = min_reviews, recency_years, max_words
