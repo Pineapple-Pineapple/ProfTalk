@@ -1,0 +1,318 @@
+[
+ {
+  "id": 1,
+  "question": "hardest software engineering only prof",
+  "expected": [
+   "Sebastien Mosser"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Hardest software engineering-only professors** (SFWRENG is the only prefix in their recent reviews, at least 15 RMP ratings):\n\n1. **Emil Sekerinski**: difficulty 4.5/5 across 12 reviews (10 recent), quality 1.5/5. RMP: 2.1 overall, 4.3 difficulty, 64 ratings. Courses: SFWRENG 4TB3 (8 reviews, last reviewed April 2026) and SFWRENG 3BB4 (4 reviews, last reviewed 2022).\n\n2. **Sebastien Mosser**: difficulty 4.42/5 across 26 reviews, quality 2.19/5. RMP: 2.2 overall, 4.4 difficulty, 26 ratings. Courses: SFWRENG 2AA4 (18 reviews, difficulty 4.72), SFWRENG 3XB3 (4 reviews), and SFWRENG 3RA3 (4 reviews, lower at 3.25).\n\nStudents describe Mosser's exams as the main problem. One review on SFWRENG 2AA4 calls them \"the toughest exams and midterms,\" with negative marking on multiple-choice midterms and a final that gave students too little time. Others say projects are vague and practice material is withheld. A few reviewers defend him, calling the course fair with enough effort, and one says he is \"overhated.\"\n\nOnly two other SFWRENG-only professors clear the 15-rating threshold, and both are rated noticeably easier: Ridha Khedri (difficulty 2.71, quality 3.09, 34 RMP ratings) and Franya Franek (difficulty 2.5, but only 2 reviews).",
+  "agent_tools": [
+   "run_sql",
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 9.34,
+  "agent_cost": 0.0017,
+  "agent_usage": {
+   "input_tokens": 4774,
+   "output_tokens": 1775,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 2239,
+   "requests": 3
+  },
+  "agent_headline_pass": false
+ },
+ {
+  "id": 2,
+  "question": "Who's the highest rated professor who only teaches commerce courses? At least 20 ratings.",
+  "expected": [
+   "Aadil Merali Juma"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Anwar Husain** (Finance) is the highest rated professor who teaches only commerce courses, at 4.9/5 on RateMyProfessors from 32 ratings (difficulty 3.0). Every review in our data is for a COMMERCE course, mostly COMMERCE 3FA3 (22 reviews, quality about 4.95) and COMMERCE 2FA3 (9 reviews, quality 5.0). Students say his lectures are engaging, he uses real-world examples, and he tells you what to expect on exams, though one reviewer noted the tests are demanding.\n\nPeter Vilks ties at 4.9 but has only 29 ratings, so Husain is ahead on volume. Peter Vilks's courses are COMMERCE 4PA3, 2MA3 and 4MC3, with difficulty around 2.3 in 4PA3 and 1.5 in 2MA3.\n\nI read \"only teaches commerce\" as every review in the data being a COMMERCE course, with at least 20 RMP ratings. If you meant only recent teaching, Aadil Merali Juma (5.0, 311 ratings) is the top result, but about 18% of his older reviews are outside commerce.",
+  "agent_tools": [
+   "run_sql",
+   "run_sql",
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 7.49,
+  "agent_cost": 0.0013,
+  "agent_usage": {
+   "input_tokens": 5698,
+   "output_tokens": 1414,
+   "cache_read_input_tokens": 6717,
+   "cache_creation_input_tokens": 0,
+   "requests": 3
+  },
+  "agent_headline_pass": false
+ },
+ {
+  "id": 3,
+  "question": "Which professor has the most ratings on RateMyProfessors?",
+  "expected": [
+   "Rita Cossa"
+  ],
+  "agent_pass": true,
+  "agent_answer": "Rita Cossa has the most RateMyProfessors ratings in the data, with 385. Her overall quality rating is 2.5 out of 5, and her difficulty rating is 4 out of 5 (higher means harder).\n\nShe is followed by:\n- **Bridget O'Shaughnessy** (Economics): 340 ratings, 1.9 quality, 3.9 difficulty\n- **Aadil Merali Juma** (Business): 311 ratings, 5.0 quality, 3.3 difficulty\n- **Lovaye Kajiura** (Biology): 300 ratings, 4.3 quality, 3.0 difficulty\n- **Richard B Day** (Psychology): 298 ratings, 4.0 quality, 3.3 difficulty",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 2.42,
+  "agent_cost": 0.0003,
+  "agent_usage": {
+   "input_tokens": 592,
+   "output_tokens": 375,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 4,
+  "question": "How many different professors have reviews for SFWRENG 2AA4?",
+  "expected": 5,
+  "agent_pass": true,
+  "agent_answer": "SFWRENG 2AA4 has reviews from **5 different professors**, covering 33 reviews in total.",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 3.69,
+  "agent_cost": 0.0002,
+  "agent_usage": {
+   "input_tokens": 353,
+   "output_tokens": 169,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 5,
+  "question": "Which professor has reviews in the most different courses?",
+  "expected": [
+   "Geraldine Voros"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Geraldine Voros** (Social Science) has reviews across the most different courses: 14 distinct course codes, all of which are in the current McMaster calendar. She has 92 student reviews in total and a RateMyProfessors rating of 3.7 out of 5 (difficulty 2.8) from 157 ratings.\n\nMost of her reviews are for HLTHAGE courses, with the largest counts in:\n- **HLTHAGE 1AA3** (19 reviews)\n- **HLTHAGE 2P03** (18 reviews)\n- **HLTHAGE 2Q03** (11 reviews)\n- **HLTHAGE 2O03** (10 reviews) and **HLTHAGE 2B03** (10 reviews)\n\nShe also has reviews for **SOCIOL 2CC3** and **SOCIOL 2R03** (8 each), plus a handful of single-review courses such as SCIENCE 1A03, SCIENCE 2P03 and HLTHAGE 4R03.\n\nStudents describe her as kind, caring and accessible. Her courses are lecture-heavy with a fair amount of reading and papers, and reviewers say she is responsive to email and gives clear guidance on what will be on exams.\n\nThe runners-up are Aaron Childs and Miroslav Lovric (Mathematics), and David Young (Sociology), each with reviews in 13 courses.",
+  "agent_tools": [
+   "run_sql",
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 6.98,
+  "agent_cost": 0.0011,
+  "agent_usage": {
+   "input_tokens": 4456,
+   "output_tokens": 1199,
+   "cache_read_input_tokens": 6717,
+   "cache_creation_input_tokens": 0,
+   "requests": 3
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 6,
+  "question": "Which first-year MATH course has the highest average review difficulty? Only courses with 20+ reviews.",
+  "expected": [
+   "MATH 1C03"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**MATH 1C03, Introduction to Mathematical Reasoning**, has the highest average review difficulty among first-year MATH courses with 20+ reviews: **3.88 out of 5** across 80 reviews. Its average quality rating is low at 2.71, so it is both the hardest and the least liked of the group.\n\nThe next hardest are MATH 1B03 (Linear Algebra I, difficulty 3.42, 165 reviews) and MATH 1MM3 (Applied Calculus, 3.29, 42 reviews). MATH 1MM3 is the exception to the pattern: its quality rating is 4.29, the highest of the top three.",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 4.21,
+  "agent_cost": 0.0005,
+  "agent_usage": {
+   "input_tokens": 980,
+   "output_tokens": 704,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 7,
+  "question": "Who is the easiest professor for MATH 1ZA3, counting only professors with at least 10 reviews in that course?",
+  "expected": [
+   "Chris McLean"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Chris McLean** is the easiest professor for MATH 1ZA3 among those with at least 10 reviews in the course. He has an average difficulty of 2.69 out of 5 across 32 reviews, an average quality of 4.84, and a 100% would-take-again rate.\n\nThe only other professor with 10+ reviews is **Aaron Childs**, at 2.83 difficulty across 52 reviews, with 4.86 quality and 97.8% would-take-again. The gap is small, so the two are close in workload.\n\nDifficulty figures use all reviews of the course, not just the last five years. McLean has 6 recent reviews and Childs has 27.",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 4.01,
+  "agent_cost": 0.0005,
+  "agent_usage": {
+   "input_tokens": 727,
+   "output_tokens": 689,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 8,
+  "question": "Which professor's reviews mention a curve the most times?",
+  "expected": [
+   "Wolfram Kahl"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Wolfram Kahl** (Computer Science) has the most reviews mentioning a curve: 15 in total, 10 of them recent. Students mostly describe the curve as a safety net. One reviewer says he got a B+ after going into the exam with a 37%, and another says \"the curve will save you\" in a course they call a survival game. The course codes aren't in the review metadata I pulled, so I can't name the specific courses.\n\n**Siyuan Lu** (Mathematics) is second with 10 mentions, all recent, and the context is the opposite. Most of those reviews are about MATH 1C03, where students say he refused to curve a midterm that averaged 30\u201335%, and that he suggested dropping the course instead. One reviewer says he ended up taking the higher of two test scores, so the refusal to curve may not have been the whole story.\n\nFurther back, Yvonne Kwok and Gail Wolkowicz each have 5 mentions, and Emil Sekerinski has 5, all recent.\n\nThese are raw keyword counts of \"curve\" in review text, so they include negative mentions like Lu's and \"learning curve\"-style phrasing if it appeared. Kahl's mentions read as mostly positive about the curve, while Lu's read as the reverse.",
+  "agent_tools": [
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 6.87,
+  "agent_cost": 0.0011,
+  "agent_usage": {
+   "input_tokens": 5273,
+   "output_tokens": 1043,
+   "cache_read_input_tokens": 6717,
+   "cache_creation_input_tokens": 0,
+   "requests": 3
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 9,
+  "question": "What is the average difficulty rating students gave COMPSCI 1MD3?",
+  "expected": 2.8,
+  "agent_pass": true,
+  "agent_answer": "COMPSCI 1MD3 has an average difficulty rating of **2.8 out of 5** (higher = harder), based on 71 student reviews. Reviews span from January 2012 to April 2026.",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 3.09,
+  "agent_cost": 0.0003,
+  "agent_usage": {
+   "input_tokens": 522,
+   "output_tokens": 319,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 10,
+  "question": "Which professor got the most reviews in 2025?",
+  "expected": [
+   "Bridget O'Shaughnessy"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Bridget O'Shaughnessy** (Economics) received the most reviews in 2025, with 96 student reviews dated that year.\n\nShe was followed by:\n- Krishnakali Sen Gupta (Economics): 85\n- Tim Fowler (Social Science): 72\n- Lee van Brussel (Mathematics): 71\n- Wolfram Kahl (Computer Science): 67\n\nThis counts all reviews dated in calendar year 2025, regardless of course.",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 4.35,
+  "agent_cost": 0.0003,
+  "agent_usage": {
+   "input_tokens": 516,
+   "output_tokens": 466,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 11,
+  "question": "What's the hardest 4th year software engineering course? Only courses with at least 10 reviews.",
+  "expected": [
+   "SFWRENG 4X03"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**SFWRENG 4X03, Scientific Computation, is the hardest fourth-year software engineering course with at least 10 reviews.**\n\n- **SFWRENG 4X03 (Scientific Computation):** difficulty 4.1/5, quality 2.6/5, 10 reviews, taught by Ned Nedialkov. This is the only fourth-year SFWRENG course in the data with a difficulty above 3.\n- **SFWRENG 4E03 (Performance Analysis of Computer Systems):** difficulty 2.6/5, quality 4.8/5, 17 reviews, across Doug Down and Vincent Maccio.\n- **SFWRENG 4AA4 (Real-Time Systems and Control Applications):** difficulty 2.7/5, quality 1.4/5, 10 reviews, mostly Wenbo He.\n\nStudents describe 4X03 as heavy, with tough midterms and assignments that are hard but doable. One review calls it \"one of the hardest courses I've done in comp sci.\" Others mention a generous curve and helpful tutorials. Mixed reviews point to the teaching style as the main complaint.\n\nOnly three fourth-year SFWRENG courses have 10 or more reviews, and I included reviews from all years, not just the last five.",
+  "agent_tools": [
+   "run_sql",
+   "run_sql",
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 8.01,
+  "agent_cost": 0.0013,
+  "agent_usage": {
+   "input_tokens": 4172,
+   "output_tokens": 1594,
+   "cache_read_input_tokens": 6717,
+   "cache_creation_input_tokens": 0,
+   "requests": 3
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 12,
+  "question": "Which course has the most reviews overall?",
+  "expected": [
+   "BIOLOGY 1M03"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**BIOLOGY 1M03** has the most reviews of any course, with 460 across all time. It's followed by BIOLOGY 1A03 (381), ECON 1BB3 (374), CHEM 1A03 (373), and ECON 1B03 (336).",
+  "agent_tools": [
+   "run_sql"
+  ],
+  "agent_seconds": 2.56,
+  "agent_cost": 0.0002,
+  "agent_usage": {
+   "input_tokens": 374,
+   "output_tokens": 285,
+   "cache_read_input_tokens": 4478,
+   "cache_creation_input_tokens": 0,
+   "requests": 2
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 13,
+  "question": "Name a professor rated above 4 who has recently taught both COMPSCI and MATH courses (20+ ratings).",
+  "expected": [],
+  "agent_pass": true,
+  "agent_answer": "No professor in the data meets all three conditions: rated above 4, at least 20 ratings, and recent reviews in both COMPSCI and MATH courses. No one rated above 4 with 20+ ratings has even reviewed both prefixes at any point.\n\nThe only professor who recently taught both prefixes is **James Rooney**, with an RMP rating of 2.6, difficulty 3.4, and 42 ratings. He has 7 recent COMPSCI reviews and 32 recent MATH reviews. He doesn't meet the rating cutoff, but he is the only match for the teaching criteria.",
+  "agent_tools": [
+   "run_sql",
+   "run_sql",
+   "run_sql"
+  ],
+  "agent_seconds": 7.43,
+  "agent_cost": 0.0011,
+  "agent_usage": {
+   "input_tokens": 3223,
+   "output_tokens": 1470,
+   "cache_read_input_tokens": 8956,
+   "cache_creation_input_tokens": 0,
+   "requests": 4
+  },
+  "agent_headline_pass": true
+ },
+ {
+  "id": 14,
+  "question": "Among professors with difficulty of 4 or higher (20+ ratings), who has the best overall rating?",
+  "expected": [
+   "Stash Nastos"
+  ],
+  "agent_pass": true,
+  "agent_answer": "**Stash Nastos** (Health Science) has the best overall rating among professors with difficulty of 4 or higher and at least 20 ratings: an RMP overall quality of **5.0** with a difficulty of **4.0**, from 31 ratings. 100% of reviewers would take him again.\n\nStudents describe him as supportive and engaging, especially for transfer students. His reviews are mostly for **HTHSCI 2D06** (Inquiry II: Introduction and Biochemistry) and **HTHSCI 3SB3** (Superbugs: Bacterial Antibiotic Resistance). One student noted that the coursework is demanding, but most praise is about his approachability and teaching.\n\nThe next best are Tim Davidson (4.1 overall, difficulty 4.0, 47 ratings) and Catherine Frost (4.0, difficulty 4.0, 27 ratings).",
+  "agent_tools": [
+   "run_sql",
+   "search_reviews"
+  ],
+  "agent_seconds": 4.79,
+  "agent_cost": 0.0007,
+  "agent_usage": {
+   "input_tokens": 3019,
+   "output_tokens": 711,
+   "cache_read_input_tokens": 6717,
+   "cache_creation_input_tokens": 0,
+   "requests": 3
+  },
+  "agent_headline_pass": true
+ }
+]

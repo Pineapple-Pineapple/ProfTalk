@@ -70,5 +70,5 @@ course_info_sample_n: 30
 embed_batch_size: 500
 # Open-ended questions: "agent" = tool-use agent (SQL + review search, api/agent.py); "classic" = intent pipeline
 query_mode: agent
-agent_model: claude-haiku-5-5
+agent_model: claude-sonnet-5-5
 agent_effort: medium

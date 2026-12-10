@@ -135,6 +135,12 @@ def grade(answer: str, kind: str, expected, tol=0) -> bool:
     return any(abs(n - float(expected)) <= tol for n in nums)
 
 
+def grade_headline(answer: str, kind: str, expected, tol=0) -> bool:
+    """Stricter: the correct answer must be in the first line. The lenient grade passes an answer that leads with
+    the wrong professor and mentions the right one later as a runner-up."""
+    return grade(answer.strip().split("\n")[0], kind, expected, tol)
+
+
 def cost(u: dict) -> float:
     return (u.get("input_tokens", 0) * PRICE["input"] + u.get("output_tokens", 0) * PRICE["output"]
             + u.get("cache_read_input_tokens", 0) * PRICE["cache_read"]
@@ -170,7 +176,8 @@ def main():
         tol = tol[0] if tol else 0
         r = agent.answer(question)
         row = {"id": i, "question": question, "expected": sorted(map(str, expected)) if isinstance(expected, set) else expected,
-               "agent_pass": grade(r.answer, kind, expected, tol), "agent_answer": r.answer,
+               "agent_pass": grade(r.answer, kind, expected, tol),
+               "agent_headline_pass": grade_headline(r.answer, kind, expected, tol), "agent_answer": r.answer,
                "agent_tools": [c["tool"] for c in r.tool_calls], "agent_seconds": r.seconds,
                "agent_cost": round(cost(r.usage), 4), "agent_usage": r.usage}
         if not args.no_classic:
@@ -193,7 +200,7 @@ def main():
     path.write_text(json.dumps(rows, indent=1))
     n = len(rows)
     a = sum(r["agent_pass"] for r in rows)
-    line = f"agent {a}/{n}"
+    line = f"agent {a}/{n} (answer in the first line: {sum(r.get('agent_headline_pass', False) for r in rows)}/{n})"
     if all("classic_pass" in r for r in rows):
         line += f", classic {sum(r['classic_pass'] for r in rows)}/{n}"
     line += (f"; agent avg {sum(r['agent_seconds'] for r in rows) / n:.1f}s, "

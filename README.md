@@ -42,13 +42,16 @@ best rated"). With `query_mode: agent` in `settings.yaml`, questions instead go 
 
 On 14 structured questions with answers computed independently in pandas (`bench/agent_eval.py`), the agent
 answered **14/14** correctly vs. **6/14** for the classic pipeline, at **~13 s** and **~$0.04** per question
-(Claude Opus 5.5) vs. ~6 s for the classic path. The questions were chosen to need structure the classic
+(Claude Opus 5.5) vs. ~6 s for the classic path. The agent now runs on **Claude Sonnet 5.5**, which matched
+Opus on all 14 (and led with the right answer on all 14) at ~5 s and ~$0.009 per question; Haiku 5.5 was cheaper
+still but led with the wrong answer on 2 of 14 ([bench/results/agent_models.md](bench/results/agent_models.md)). The questions were chosen to need structure the classic
 intent fields lack, so this shows coverage, not that the agent is better on every question. Results:
 [bench/results/agent_eval.md](bench/results/agent_eval.md). If the agent errors, the request falls back to
 the classic pipeline.
 
 ## Technologies
-- **Claude Haiku** — intent classification and answer synthesis
+- **Claude Sonnet 5.5** — the tool-use agent
+- **Claude Haiku** — answer synthesis on the classic path
 - **ChromaDB** — vector store for professor and course review documents
 - **sentence-transformers/all-mpnet-base-v2** — review embeddings
 - **BM25 + Reciprocal Rank Fusion** — keyword search fused with vector search (`api/hybrid.py`)

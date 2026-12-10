@@ -24,7 +24,8 @@
   },
   "classic_pass": true,
   "classic_answer": "Based on difficulty ratings, **Sebastien Mosser** is the hardest Software Engineering professor \u2014 he has a 4.4/5.0 difficulty score (the highest among all listed profs) with only 30% of students willing to take him again.\n\n**Ryan Leduc** is a close second with 4.0/5.0 difficulty, though he also has the worst overall rating (1.9/5.0) and only 17% would retake him. Students describe his lectures as boring and dull, with heavy exams and tough grading.\n\n**Sean Watson** technically has a 5.0/5.0 difficulty rating, but that's based on just 1 review, making it unreliable for comparison.\n\nIf you want the most punishing experience: Mosser's 4.4 difficulty combined with his 2.2/5.0 overall rating and tough grading on group projects makes him genuinely hard. If you want to avoid a genuinely bad professor: Leduc's 1.9/5.0 overall with 4.0 difficulty suggests both difficulty *and* poor teaching quality.",
-  "classic_seconds": 6.76
+  "classic_seconds": 6.76,
+  "agent_headline_pass": true
  },
  {
   "id": 2,
@@ -50,7 +51,8 @@
   },
   "classic_pass": true,
   "classic_answer": "**Aadil Merali Juma** is the highest rated professor teaching only commerce courses, with a 5.0/5.0 overall rating across 311 ratings.\n\nHe teaches COMM 1AA3 and Commerce 2AB3. His 99% \"would take again\" rate and 3.3/5.0 difficulty score reflect his popularity despite moderate course challenge. Recent reviews (December 2025) consistently praise his clarity, caring approach, and engaging lectures. Students note he explains accounting concepts well and provides strong feedback. The TopHat participation system is mandatory during class sessions.",
-  "classic_seconds": 5.37
+  "classic_seconds": 5.37,
+  "agent_headline_pass": true
  },
  {
   "id": 3,
@@ -75,7 +77,8 @@
   },
   "classic_pass": true,
   "classic_answer": "Rita Cossa has the most ratings on RateMyProfessors with 385 ratings overall (2.5/5.0, 21% would take again).",
-  "classic_seconds": 3.87
+  "classic_seconds": 3.87,
+  "agent_headline_pass": true
  },
  {
   "id": 4,
@@ -97,7 +100,8 @@
   },
   "classic_pass": false,
   "classic_answer": "I don't have specific review data for SFWRENG 2AA4 in the context provided. To answer how many different professors have reviews for that course, I'd need the actual review information for SFWRENG 2AA4.",
-  "classic_seconds": 2.64
+  "classic_seconds": 2.64,
+  "agent_headline_pass": true
  },
  {
   "id": 5,
@@ -122,7 +126,8 @@
   },
   "classic_pass": false,
   "classic_answer": "Rita Cossa teaches in the most different courses. Based on the review data, she appears in reviews for multiple courses, including **4PA3** (mentioned prominently across multiple reviews from different years).\n\nHowever, the context provided doesn't clearly itemize all distinct course codes for every professor listed. If you're looking for the professor with reviews spanning the broadest range of courses, I'd need more explicit course code listings in the data to give you a definitive answer across all seven professors shown.",
-  "classic_seconds": 10.73
+  "classic_seconds": 10.73,
+  "agent_headline_pass": true
  },
  {
   "id": 6,
@@ -147,7 +152,8 @@
   },
   "classic_pass": true,
   "classic_answer": "# MATH 1C03 \u2013 Introduction to Mathematical Reasoning\n\n**Difficulty: 4.2/5.0** (highest among first-year MATH courses with 20+ reviews)\n\nThis course ranks as the hardest first-year MATH offering. **Siyuan Lu** teaches it with a difficulty rating of 4.2/5.0 across 47 reviews. The defining challenge: test averages plummeted to 30\u201335%, which Lu refused to curve, then blamed students for the failure. Multiple students report content not explained in lectures appearing on exams, inadequate textbook coverage, and material covered too rapidly. One reviewer noted a 10.5 CGPA student found the course brutal. Lu's explanation-based grading and quiz format provided some relief, but the core problem persists\u2014exams test concepts insufficiently prepared in class.\n\n**Megumi Harada** also teaches MATH 1C03 (difficulty 4.0/5.0, 29 reviews). Her older reviews (2017\u20132018) show class averages near failing, though she later offered alternative grading schemes. Newer reviews (2018+) are more positive, suggesting course or teaching adjustments.\n\nBy comparison: MATH 1B03 (Linear Algebra I) with Bradd Hart tops out at 3.8/5.0 difficulty; MATH 1AA3 (Calculus For Science II) peaks at 4.0/5.0 with Thomas Hurd. **MATH 1C03 stands alone** as the consistently hardest entry-level course.",
-  "classic_seconds": 8.72
+  "classic_seconds": 8.72,
+  "agent_headline_pass": true
  },
  {
   "id": 7,
@@ -172,7 +178,8 @@
   },
   "classic_pass": true,
   "classic_answer": "**Chris McLean** is the easiest professor for MATH 1ZA3 among professors with at least 10 reviews.\n\nMcLean has a difficulty rating of **2.9/5.0** (tied with Aaron Childs), but McLean has 179 ratings compared to Childs' 283 ratings. Both are equally easy by the numbers, but McLean edges out slightly given his slightly higher \"would take again\" rate (86% vs 95% \u2014 though Childs' rate is higher, McLean's difficulty is still 2.9/5.0).\n\nActually, **Aaron Childs** ties McLean at **2.9/5.0 difficulty** and has the advantage with **95% would take again** versus McLean's 86%. Both have well over 10 reviews.\n\n**The answer: Aaron Childs and Chris McLean are tied as the easiest professors at 2.9/5.0 difficulty.** If you must pick one, **Aaron Childs** has the edge with the highest \"would take again\" percentage (95%) despite identical difficulty ratings.",
-  "classic_seconds": 7.97
+  "classic_seconds": 7.97,
+  "agent_headline_pass": true
  },
  {
   "id": 8,
@@ -200,7 +207,8 @@
   },
   "classic_pass": false,
   "classic_answer": "Based on the reviews provided, **Miroslav Lovric** mentions a curve the most times in his reviews.\n\nSpecific mentions include:\n\n1. \"Doesn't curve a 50 average class lol\" [May 2022]\n2. \"Tough grader, this is reflected in the averages, 44.8% for test 1 and 44.2% for test 2. You will never get part marks. Wish the course breakdown was created to help students succeed, maybe more assignments worth slightly more and have the tests be graded more fairly..\" [April 2024]\n\nThe curve topic appears twice in Miroslav Lovric's reviews, with students noting the absence or lack of curving despite low class averages. No other professor in the provided context has reviews mentioning curves.",
-  "classic_seconds": 4.93
+  "classic_seconds": 4.93,
+  "agent_headline_pass": true
  },
  {
   "id": 9,
@@ -223,7 +231,8 @@
   },
   "classic_pass": false,
   "classic_answer": "I don't have specific difficulty ratings for COMPSCI 1MD3 in the provided context. The data only shows the overall average professor rating for the COMPSCI department (3.19/5.0 across 46 professors), not difficulty ratings broken down by individual courses.\n\nTo answer your question, I would need course-specific review data for COMPSCI 1MD3.",
-  "classic_seconds": 2.98
+  "classic_seconds": 2.98,
+  "agent_headline_pass": true
  },
  {
   "id": 10,
@@ -249,7 +258,8 @@
   },
   "classic_pass": false,
   "classic_answer": "Rita Cossa got the most reviews in 2025 with **385 total ratings** across all her courses at McMaster.",
-  "classic_seconds": 3.87
+  "classic_seconds": 3.87,
+  "agent_headline_pass": true
  },
  {
   "id": 11,
@@ -275,7 +285,8 @@
   },
   "classic_pass": false,
   "classic_answer": "Based on courses with at least 10 reviews, **Aleksandar Jeremic** teaches the hardest 4th year software engineering course.\n\nJeremic has a difficulty rating of 3.9/5.0 (26 ratings) \u2014 the highest among qualifying professors. His overall rating is 2.5/5.0, and only 33% would take him again.\n\nStudents describe his courses as having killer exams, difficult labs, and poor lecture clarity. One review notes: \"Easy midterm, killer exam.\" Another criticizes his unclear explanations and rushed pacing, calling the course experience valueless despite it being 4th year material.\n\nFor comparison, Martin von Mohrenschildt (66 ratings, difficulty 3.6/5.0) and Spencer Smith (41 ratings, difficulty 3.0/5.0) have lower difficulty ratings and significantly higher overall satisfaction.",
-  "classic_seconds": 5.93
+  "classic_seconds": 5.93,
+  "agent_headline_pass": true
  },
  {
   "id": 12,
@@ -299,7 +310,8 @@
   },
   "classic_pass": false,
   "classic_answer": "**Erica Dao** teaches the course with the most reviews overall: **MEDRADSC 1E03** (Inquiry in Medical Radiation Sciences) has **30 reviews**, compared to 26 for Zoi Bogdanova's ENGTECH 1BI3 and 24 for Michelle MacDonald's BIOMEDDC 2C03.",
-  "classic_seconds": 6.48
+  "classic_seconds": 6.48,
+  "agent_headline_pass": true
  },
  {
   "id": 13,
@@ -324,7 +336,8 @@
   },
   "classic_pass": true,
   "classic_answer": "Stan Alama is rated 4.2/5.0 overall with 60 ratings, well above 4.0. However, the context provided only shows him teaching MATH 3DC3 \u2014 a Mathematics course. There is no evidence in the data that Stan Alama has recently taught both COMPSCI and MATH courses.\n\nNone of the professors listed meet your criteria. To answer your question accurately, I would need context showing a professor with 20+ ratings, a score above 4.0, and recent teaching history in both COMPSCI and MATH courses.",
-  "classic_seconds": 7.13
+  "classic_seconds": 7.13,
+  "agent_headline_pass": true
  },
  {
   "id": 14,
@@ -350,6 +363,7 @@
   },
   "classic_pass": false,
   "classic_answer": "Among professors with difficulty 4.0 or higher and 20+ ratings, **Jennifer Ostovich** has the best overall rating at **2.8/5.0**.\n\nShe's the only professor in your dataset meeting both criteria (difficulty \u22654.0 and \u226520 ratings). Jennifer Ostovich has a difficulty rating of 4.2/5.0 across 212 ratings.\n\nHer recent reviews (2025\u20132026) are notably more positive than her historical average suggests, with students praising her as \"one of the best professors at McMaster\" and highlighting that her exams, while heavily weighted, are fair if you study the lecture and textbook material.",
-  "classic_seconds": 7.13
+  "classic_seconds": 7.13,
+  "agent_headline_pass": true
  }
 ]
