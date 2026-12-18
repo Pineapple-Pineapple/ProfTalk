@@ -123,6 +123,8 @@ pull or ingest step.
 - **Never leaves the live data half-built.** Everything is built in `data/.staging`, sanity-checked (no
   empty data, no drop of more than 20% in professors, reviews or documents, which usually means a bad
   upstream response), then swapped in. The previous version is kept for `rollback`.
+- **Limits and a budget.** 10 questions a day per browser (5 on Sonnet, then 5 on Haiku) and a monthly dollar budget
+  measured from real token usage: Sonnet until $8, Haiku until $10, then off until next month (`api/limits.py`).
 - **Robust HTTP.** One RateMyProfessors client with rate limiting and retries with exponential backoff on
   network errors, 429 and 5xx responses (honoring `Retry-After`).
 - **Stable ids.** Review ids are content hashes rather than random UUIDs, so the same review keeps its id

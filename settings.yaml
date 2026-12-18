@@ -68,7 +68,19 @@ grading_sample_n: 30
 prof_course_sample_n: 20
 course_info_sample_n: 30
 embed_batch_size: 500
+
+# Limits (api/limits.py). Questions per day reset at midnight Toronto time.
+daily_good: 5               # per browser on ProfTalk, answered by agent_model; the rest get agent_model_cheap
+daily_total: 10
+daily_site: 1               # per browser from the ask box on samueld.ca, always agent_model_cheap
+daily_address_good: 30      # campus Wi-Fi shares addresses, so keep these well above the per-browser numbers
+daily_address_total: 100
+# Dollars per calendar month: agent_model until monthly_budget_good, agent_model_cheap until monthly_budget, then off.
+monthly_budget_good: 8
+monthly_budget: 10
+
 # Open-ended questions: "agent" = tool-use agent (SQL + review search, api/agent.py); "classic" = intent pipeline
 query_mode: agent
 agent_model: claude-sonnet-5-5
+agent_model_cheap: claude-haiku-5-5
 agent_effort: medium

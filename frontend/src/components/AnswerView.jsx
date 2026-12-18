@@ -67,7 +67,7 @@ function DisambigBlock({ result, onPick }) {
 }
 
 function AnswerBlock({ result }) {
-  const kindLabel = { semantic: 'Answer', ranking: 'Ranking', lookup: 'Course', error: 'Error' }[result.kind] ?? 'Answer'
+  const kindLabel = { semantic: 'Answer', ranking: 'Ranking', lookup: 'Course', error: 'Error', limit: 'Daily limit' }[result.kind] ?? 'Answer'
   return (
     <div className="block">
       <div className={`blockKind${result.kind === 'error' ? ' warn' : ''}`}>{kindLabel}</div>
@@ -88,6 +88,13 @@ function AnswerBlock({ result }) {
               )}
             </div>
           ))}
+        </div>
+      )}
+      {result.questions_left != null && result.questions_left <= 3 && (
+        <div className="questionsLeft">
+          {result.questions_left === 0
+            ? 'That was your last question for today.'
+            : `${result.questions_left} ${result.questions_left === 1 ? 'question' : 'questions'} left today.`}
         </div>
       )}
     </div>

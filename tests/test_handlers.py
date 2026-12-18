@@ -38,6 +38,8 @@ def synth_calls(qm, monkeypatch):
         return CANNED_ANSWER
 
     monkeypatch.setattr(qm, "_synthesize", fake)
+    monkeypatch.setattr(qm, "QUERY_MODE", "classic")  # the agent would call the real API
+    monkeypatch.setattr(qm._budget, "spend", lambda dollars: None)
     return calls
 
 

@@ -1,18 +1,23 @@
+import asyncio
 import datetime
 import json
 import logging
 import pathlib
 import re
+import threading
+import uuid
+from typing import Literal
 
 import anthropic
 import pandas as pd
 import yaml
 from api import logic
+from api.limits import DailyLimits, LimitReached, MonthlyBudget, cost, message
 from api.nicknames import NICKNAME_GROUPS
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request, Response
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
 
 router = APIRouter()
@@ -176,41 +181,99 @@ Do not say "based on the data" or "according to reviews" — just answer."""
 
 
 class QueryRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=1, max_length=500)
+    source: Literal["app", "site"] = "app"  # "site": the ask box on samueld.ca
+
+
+_limits = DailyLimits(
+    good=int(_settings.get("daily_good", 5)),
+    per_day=int(_settings.get("daily_total", 10)),
+    site_per_day=int(_settings.get("daily_site", 1)),
+    address_good=int(_settings.get("daily_address_good", 30)),
+    address_per_day=int(_settings.get("daily_address_total", 100)),
+)
+_budget = MonthlyBudget(
+    _settings.get("budget_file", "data/spend.json"),
+    good_until=float(_settings.get("monthly_budget_good", 8)),
+    stop_at=float(_settings.get("monthly_budget", 10)),
+)
+AGENT_MODEL = _settings.get("agent_model", "claude-opus-5-5")
+AGENT_MODEL_CHEAP = _settings.get("agent_model_cheap", "claude-haiku-5-5")
+CLASSIC_COST = 0.01  # generous flat charge for the classic pipeline, which doesn't report its usage
+VISITOR_COOKIE = "proftalk_visitor"
 
 
 QUERY_MODE = _settings.get("query_mode", "classic")  # "agent": tool-use agent (api/agent.py), else classic
-_agent_instance = None
+_agents: dict = {}
+_agents_lock = threading.Lock()
 
 
-def _agent():
-    """Built on first use: SQL tables over the same data the classic pipeline loaded."""
-    global _agent_instance
-    if _agent_instance is None:
-        from api.agent import Agent, build_database
-        con = build_database(_professors, pd.read_csv(ARTIFACTS_DIR / "professors.csv"), _reviews_df,
-                             _courses, RECENCY_YEARS)
-        _agent_instance = Agent(
-            con=con, store=_db, rerank=_rerank, professors=_professors, client=_client,
-            resolve_name=lambda first, last: logic.resolve_named_prof(
-                first, last, _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS),
-            model=_settings.get("agent_model", "claude-opus-5-5"),
-            effort=_settings.get("agent_effort", "medium"),
-            min_reviews=RANKING_MIN_REVIEWS, recency_years=RECENCY_YEARS, max_words=SYNTHESIS_MAX_WORDS,
-        )
-    return _agent_instance
+def _agent(model: str = AGENT_MODEL):
+    """Built on first use: SQL tables over the same data the classic pipeline loaded, shared by every model."""
+    with _agents_lock:
+        if model not in _agents:
+            from api.agent import Agent, build_database
+            con = next(iter(_agents.values())).con if _agents else build_database(
+                _professors, pd.read_csv(ARTIFACTS_DIR / "professors.csv"), _reviews_df, _courses, RECENCY_YEARS)
+            _agents[model] = Agent(
+                con=con, store=_db, rerank=_rerank, professors=_professors, client=_client,
+                resolve_name=lambda first, last: logic.resolve_named_prof(
+                    first, last, _professors, NICKNAME_GROUPS, DISAMBIG_MAX_OPTIONS),
+                model=model, effort=_settings.get("agent_effort", "medium"),
+                min_reviews=RANKING_MIN_REVIEWS, recency_years=RECENCY_YEARS, max_words=SYNTHESIS_MAX_WORDS,
+            )
+        return _agents[model]
 
 
+def _visitor(request: Request, response: Response) -> str:
+    """The browser's random ID, setting one on its first question."""
+    try:
+        return str(uuid.UUID(request.cookies.get(VISITOR_COOKIE, "")))
+    except ValueError:
+        visitor = str(uuid.uuid4())
+        response.set_cookie(VISITOR_COOKIE, visitor, max_age=60 * 60 * 24 * 365, httponly=True,
+                            secure=request.headers.get("x-forwarded-proto") == "https", samesite="lax")
+        return visitor
+
+
+def _address(request: Request) -> str:
+    """Caddy is the only way in and replaces X-Forwarded-For, so its last entry is the real client."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    return forwarded or (request.client.host if request.client else "")
+
+
+# A plain function, so FastAPI runs it in a worker thread: an answer takes about 10 s of blocking work, which
+# would otherwise freeze the page and every other question until it finished.
 @router.post("/query")
-async def query(req: QueryRequest):
+def ask(req: QueryRequest, request: Request, response: Response):
+    visitor = _visitor(request, response)
+    try:
+        spent = _budget.spent()
+        if spent >= _budget.stop_at:
+            raise LimitReached("budget")
+        ticket = _limits.take(visitor, _address(request), req.source, good_available=spent < _budget.good_until)
+    except LimitReached as e:
+        log.info("limit reached: %s", e.scope)
+        raise HTTPException(429, {"scope": e.scope, "message": message(e)}) from None
+    try:
+        answer = asyncio.run(query(req, AGENT_MODEL if ticket.good else AGENT_MODEL_CHEAP))
+    except Exception:
+        ticket.give_back()
+        raise
+    return {**answer, "questions_left": ticket.left}
+
+
+async def query(req: QueryRequest, model: str = AGENT_MODEL):
     log.info("query: %s", req.query)
     if QUERY_MODE == "agent":
         try:
-            r = _agent().answer(req.query)
-            log.info("agent: %d tool calls, %.1fs, usage %s", len(r.tool_calls), r.seconds, r.usage)
+            r = _agent(model).answer(req.query)
+            log.info("agent: %s, %d tool calls, %.1fs, usage %s", model, len(r.tool_calls), r.seconds, r.usage)
+            _budget.spend(cost(model, r.usage))
             return {"kind": "agent", "answer": r.answer, "professors": r.professors}
         except Exception:
             log.exception("agent failed; falling back to the classic pipeline")
+    _budget.spend(CLASSIC_COST)
     intent = _extract_intent(req.query)
     kind = intent.get("kind") or "semantic"
     log.info("intent: kind=%s target=%s dept=%s prefix=%s prof=%s course=%s level=%s rank=%s/%s",

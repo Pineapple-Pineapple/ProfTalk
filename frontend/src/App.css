@@ -312,6 +312,12 @@
 .footBtn:hover { border-color: var(--accent); }
 .footPlus { color: var(--accent); font-weight: 700; }
 
+.questionsLeft {
+  margin-top: 20px;
+  font-size: 13px;
+  color: var(--ink-4);
+}
+
 .footbar {
   display: flex;
   justify-content: space-between;
